@@ -159,6 +159,36 @@ def check_homes(answer: str, catalog: Catalog) -> list[str]:
     return problems
 
 
+_WINS = r"\b[^.;]*\b(?:cheaper|costs? less|better|saves?|worth it|comes out ahead|makes (?:more )?sense)\b"
+_BUY_WINS = re.compile(r"\b(?:buying|owning)" + _WINS, re.I)
+_RENT_WINS = re.compile(r"\brenting" + _WINS, re.I)
+
+
+def check_conclusion(answer: str, blocks: list[dict]) -> list[str]:
+    """Whether the answer says what its own results say."""
+    problems = []
+    for block in blocks:
+        if block["type"] in ("ranking", "together", "comparison"):
+            ranked = {row["home"]["address"]: row["home"]["id"] for row in block["homes"]}
+            named = {ranked[a] for a in ranked if a in answer}
+            best = {block.get("best") or block["homes"][0]["home"]["id"], block.get("fairest")}
+            if named and not named & best:
+                leader = next(a for a, home in ranked.items() if home in best)
+                problems.append(f"The result ranks {leader} first. Say that before naming other homes.")
+        elif block["type"] == "horizon":
+            turns = {year for year in block["break_even"].values() if year}
+            if not turns and _BUY_WINS.search(answer) and not _RENT_WINS.search(answer):
+                problems.append(f"The result says renting costs less for all {block['years']} years.")
+            elif turns and not any(re.search(rf"\b{year}\b", answer) for year in turns):
+                known = "; ".join(
+                    f"with {block['price_growth'][name]:.0%} yearly growth, "
+                    + (f"from year {year}" if year else "never in this range")
+                    for name, year in block["break_even"].items()
+                )
+                problems.append(f"Say when buying starts to cost less than renting: {known}.")
+    return problems
+
+
 _REFUSAL = re.compile(r"\b(?:can't|cannot|can not|unable to|not able to|don't|only help)\b", re.I)
 _REFUSED = [
     ("tax", r"\btax(?:es)? (?:advice|questions?|matters?|deductions?|professional)|\btax advi[sc]"),
@@ -189,6 +219,10 @@ def missing_tool(message: str, tools_used: set[str]) -> str | None:
     return next((advice for asks, tools, advice in _NEEDS if asks.search(message) and not tools & tools_used), None)
 
 
+def _street(text: str, catalog: Catalog) -> bool:
+    return any(text.startswith(home.address) for home in catalog.homes)
+
+
 def tidy(answer: str, catalog: Catalog) -> str:
     """Plain sentences: no markup, and addresses in place of ids."""
     answer = re.sub(r"\*\*|__|`|^#+ ", "", answer, flags=re.M)
@@ -198,4 +232,5 @@ def tidy(answer: str, catalog: Catalog) -> str:
         return home.address if home else match[0]
 
     answer = re.sub(r"\s*\(PL-\d+\)", "", answer)
+    answer = re.sub(r"\bPL-(?=\d+ [A-Z])", lambda m: "" if _street(answer[m.end() :], catalog) else m[0], answer)
     return re.sub(r"\bPL-\d+\b", address, answer).strip()

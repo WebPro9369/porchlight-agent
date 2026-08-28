@@ -1,5 +1,6 @@
 import pytest
 
+from porchlight import guard
 from porchlight.guard import check_answer, check_homes, check_message, refusal_topic, tidy
 
 
@@ -89,3 +90,29 @@ def test_tidy_drops_markup_and_ids(catalog):
 def test_refusals_map_to_fixed_replies():
     assert refusal_topic("I can't answer questions about tax advice.") == "tax"
     assert refusal_topic("Property tax is included in that cost.") is None
+
+
+def horizon(**years):
+    return {"type": "horizon", "years": 15, "break_even": {"flat": None, "slow": None, "steady": None} | years,
+            "price_growth": {"flat": 0.0, "slow": 0.02, "steady": 0.04}}  # fmt: skip
+
+
+def test_an_answer_must_agree_with_its_result():
+    wrong = "Buying is cheaper than renting over 15 years."
+    assert guard.check_conclusion(wrong, [horizon()])
+    assert guard.check_conclusion(wrong, [horizon(steady=13)])
+    assert not guard.check_conclusion("Renting costs less for all 15 years.", [horizon()])
+    assert not guard.check_conclusion("Buying only costs less from year 13, if prices rise 4%.", [horizon(steady=13)])
+
+
+def test_an_answer_names_the_winner():
+    rows = [{"home": {"id": i, "address": a}} for i, a in (("PL-1", "1 Oak St"), ("PL-2", "2 Elm St"))]
+    ranking = {"type": "ranking", "homes": rows}
+    assert guard.check_conclusion("2 Elm St is the one to get.", [ranking])
+    assert not guard.check_conclusion("1 Oak St beats 2 Elm St.", [ranking])
+    assert not guard.check_conclusion("2 Elm St is the one to get.", [ranking | {"best": "PL-2"}])
+
+
+def test_a_street_number_is_not_an_id(catalog):
+    home = catalog.homes[0]
+    assert guard.tidy(f"Try PL-{home.address}.", catalog) == f"Try {home.address}."

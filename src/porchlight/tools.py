@@ -788,7 +788,7 @@ def add_place(desk: Desk, args: AddPlace) -> Result:
     entry = PlaceEntry(
         name=args.name.strip()[:60] or spot.name, where=spot.name, lat=spot.lat, lon=spot.lon, trips=trips
     )
-    owner = _owner(desk, args.who, args.partner_name)
+    owner = _owner(desk, whose_place(desk.message, args.where) or args.who, args.partner_name)
     others = [p for p in owner.places if p.name.lower() != entry.name.lower()]
     if len(others) >= MAX_PLACES:
         raise ToolError(
@@ -798,6 +798,24 @@ def add_place(desk: Desk, args: AddPlace) -> Result:
     whose = f" for {owner.name}" if isinstance(owner, Partner) else ""
     text = f"Added {entry.name} at {spot.name}{whose}, {trips:g} round trips a week. Rankings now count it."
     return Result(text, _profile_block(desk))
+
+
+_THEM = (
+    r"\bmy (?:wife|husband|partner|girlfriend|boyfriend|spouse|fianc[eé]e?)\b(?:,? [A-Z][a-z]+)?|\b(?:he|she|they)\b"
+)
+_ME = r"\bI(?:'m)?\b|\b[Mm]y (?:work|job|office|commute|gym|school)\b"
+
+
+def whose_place(message: str, where: str) -> str | None:
+    """Who the user said goes to a place: whoever was named last before it. Small models mix this up."""
+    words = [w for w in re.findall(r"\w+", where) if len(w) > 3]
+    at = min((i for w in words if (i := message.lower().find(w.lower())) >= 0), default=-1)
+    if at < 0 or not re.search(_THEM, message):
+        return None
+    before = message[:at].replace("\u2019", "'")
+    them = max((m.start() for m in re.finditer(_THEM, before)), default=-1)
+    me = max((m.start() for m in re.finditer(_ME, before)), default=-1)
+    return None if them == me else "partner" if them > me else "user"
 
 
 def _owner(desk: Desk, who: str, name: str | None) -> Profile | Partner:

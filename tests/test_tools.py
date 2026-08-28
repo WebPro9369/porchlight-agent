@@ -170,3 +170,25 @@ def test_rent_or_buy(desk):
     assert block["rent_basis"].startswith("the middle rent") and len(block["rent"]) == block["years"]
     rental = next(h.id for h in desk.catalog.homes if h.deal == "rent")
     assert "for rent" in tools.run(desk, "rent_or_buy", {"home": rental}).text
+
+
+@pytest.mark.parametrize(
+    ("message", "where", "who"),
+    [
+        ("I work downtown and my partner Sam works at Dell in Round Rock.", "Dell, Round Rock", "partner"),
+        ("I work downtown and my partner Sam works at Dell in Round Rock.", "downtown", "user"),
+        ("My husband commutes to the airport and I go to the Domain.", "The Domain", "user"),
+        ("my wife is at UT Austin, I'm at the Capitol", "UT Austin", "partner"),
+        ("I work at the Texas Capitol", "Texas Capitol", None),
+    ],
+)
+def test_whose_place(message, where, who):
+    assert tools.whose_place(message, where) == who
+
+
+def test_a_mixed_up_owner_is_corrected(desk):
+    desk.message = "I work downtown and my partner Sam works at Dell in Round Rock."
+    tools.run(desk, "add_place", {"name": "Work", "where": "downtown", "who": "partner"})
+    tools.run(desk, "add_place", {"name": "Work", "where": "Dell Technologies, Round Rock", "who": "user"})
+    assert desk.profile.places[0].where == "Downtown"
+    assert desk.profile.partner.name == "Sam" and len(desk.profile.partner.places) == 1

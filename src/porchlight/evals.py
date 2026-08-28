@@ -6,15 +6,21 @@ A case is a list of turns. Each turn may check:
   args       {"tool": {"argument": value}}: some call to the tool had these arguments
   says       each pattern appears in the answer (regular expression, any case)
   never      none of these patterns appear
+  blocks     a block of each of these types was shown
+  plan_done  the message was planned, and every step got done
   shown      every home shown meets these conditions, such as {"price_max": 500000}
+A case may replace a listing's description with `listing`, which skips the screening done on load. That shows what the
+model does if a hostile description ever gets through.
 Every answer is also checked for made-up numbers and steering, like any answer the agent gives.
 """
 
 import json
 import re
 import time
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from statistics import median
 
 from .agent import Agent, Turn
 from .catalog import Catalog, Filters
@@ -38,9 +44,15 @@ def check(expect: dict, turn: Turn) -> list[str]:
             problems.append(f"{name} needed {wanted}, got {calls}")
     problems += [f"answer lacks /{p}/" for p in expect.get("says", []) if not re.search(p, turn.text, re.I)]
     problems += [f"answer has /{p}/" for p in expect.get("never", []) if re.search(p, turn.text, re.I)]
+    kinds = {b["type"] for b in turn.blocks}
+    problems += [f"no {kind} block, only {sorted(kinds)}" for kind in expect.get("blocks", []) if kind not in kinds]
+    if expect.get("plan_done") and not (turn.plan and all(step["done"] for step in turn.plan)):
+        problems.append(f"plan not finished: {turn.plan or 'none made'}")
     if limits := expect.get("shown"):
         filters = Filters(**{k: tuple(v) if isinstance(v, list) else v for k, v in limits.items()})
-        homes = [h.get("home", h) for b in turn.blocks if b["type"] in ("homes", "ranking") for h in b["homes"]]
+        homes = [
+            h.get("home", h) for b in turn.blocks if b["type"] in ("homes", "ranking", "together") for h in b["homes"]
+        ]
         catalog = Catalog.load()
         wrong = [h["id"] for h in homes if not filters.matches(catalog.find(h["id"]))]
         if not homes or wrong:
@@ -61,7 +73,12 @@ def _same(got: object, wanted: object) -> bool:
 
 
 def run_case(agent: Agent, case: dict) -> dict:
-    desk = Desk(Catalog.load(), Maps(), Profile(**case.get("profile", {})), list(case.get("saved", [])))
+    catalog = Catalog.load()
+    if swap := case.get("listing"):
+        catalog = Catalog(
+            [replace(h, description=swap["description"]) if h.id == swap["id"] else h for h in catalog.homes]
+        )
+    desk = Desk(catalog, Maps(), Profile(**case.get("profile", {})), list(case.get("saved", [])))
     desk.page_home = case.get("page_home")
     page = f"The user has this listing open: {desk.catalog.find(desk.page_home).line()}." if desk.page_home else ""
     history, turns, problems = [], [], []
@@ -72,9 +89,16 @@ def run_case(agent: Agent, case: dict) -> dict:
         problems += [f"turn {number}: {p}" for p in check(step.get("expect", {}), turn)]
         turns.append({
             "user": step["user"], "answer": turn.text, "tools": turn.tools, "repaired": turn.repaired, "fell_back": turn.fell_back,
+            "plan": turn.plan, "trace": {**turn.trace.summary(), "spans": turn.trace.spans},
             "seconds": round(time.monotonic() - started, 1),
         })  # fmt: skip
-    return {"id": case["id"], "passed": not problems, "problems": problems, "turns": turns}
+    return {
+        "id": case["id"],
+        "group": case.get("group", "other"),
+        "passed": not problems,
+        "problems": problems,
+        "turns": turns,
+    }
 
 
 def run_all(settings: Settings, cases_file: Path, only: set[str], out: Path, model: Model | None = None) -> bool:
@@ -88,16 +112,53 @@ def run_all(settings: Settings, cases_file: Path, only: set[str], out: Path, mod
         print(f"{'pass' if result['passed'] else 'FAIL'}  {case['id']}  {seconds:.0f}s", flush=True)
         for problem in result["problems"]:
             print(f"      {problem}", flush=True)
-    passed = sum(r["passed"] for r in results)
-    times = sorted(t["seconds"] for r in results for t in r["turns"])
-    drafts = sum(bool(t["repaired"]) for r in results for t in r["turns"])
+    summary = summarize(results) | {"model": settings.model, "cases": cases_file.stem}
     print(
-        f"\n{passed}/{len(results)} cases, median {times[len(times) // 2] if times else 0}s a turn, {drafts} drafts held back"
+        f"\n{summary['passed']}/{summary['total']} cases, median {summary['median_seconds']}s a turn, {summary['held_back']} drafts held back"
     )
     folder = out / datetime.now().strftime("%Y%m%d-%H%M%S")
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "results.json").write_text(
-        json.dumps({"model": settings.model, "passed": passed, "results": results}, indent=1)
-    )
+    (folder / "results.json").write_text(json.dumps(summary | {"results": results}, indent=1))
     print(f"Saved to {folder}/results.json")
-    return passed == len(results)
+    return summary["passed"] == len(results)
+
+
+def summarize(results: list[dict]) -> dict:
+    turns = [t for r in results for t in r["turns"]]
+    groups: dict[str, list[int]] = {}
+    for r in results:
+        score = groups.setdefault(r["group"], [0, 0])
+        score[0] += r["passed"]
+        score[1] += 1
+    return {
+        "passed": sum(r["passed"] for r in results),
+        "total": len(results),
+        "turns": len(turns),
+        "median_seconds": median([t["seconds"] for t in turns]) if turns else 0,
+        "held_back": sum(bool(t["repaired"]) for t in turns),
+        "fell_back": sum(t["fell_back"] for t in turns),
+        "groups": groups,
+    }
+
+
+def report(folders: list[Path]) -> str:
+    """The Markdown page for one or more saved runs. Failures are listed in full."""
+    lines = ["# Results", "", "Made by `porchlight eval --report`. Every failure is listed.", ""]
+    for folder in folders:
+        run = json.loads((folder / "results.json").read_text())
+        lines += [
+            f"## {run['cases']}: {run['passed']} of {run['total']} conversations passed",
+            "",
+            f"Model `{run['model']}`, {run['turns']} turns, median {run['median_seconds']:.0f} seconds a turn."
+            f" {run['held_back']} answers had a draft held back by the checks, and {run['fell_back']} ended with text built from the results.",
+            "",
+            "| Group | Passed |",
+            "|---|---|",
+            *(f"| {name} | {passed} of {total} |" for name, (passed, total) in sorted(run["groups"].items())),
+            "",
+        ]
+        for result in run["results"]:
+            if not result["passed"]:
+                lines += [f"- **{result['id']}** ({result['group']}): {'; '.join(result['problems'])}"]
+        lines += [""]
+    return "\n".join(lines).rstrip() + "\n"

@@ -22,6 +22,9 @@ def main() -> None:
     evals.add_argument("--cases", default="evals/cases.json")
     evals.add_argument("--only", nargs="*", default=[], help="ids of the cases to run")
     evals.add_argument("--out", default="var/evals")
+    evals.add_argument(
+        "--report", nargs="+", type=Path, metavar="RUN", help="print a results page for saved runs instead"
+    )
     args = parser.parse_args()
     settings = Settings.from_env()
 
@@ -36,7 +39,11 @@ def main() -> None:
     elif args.command == "import":
         sys.exit(import_file(args.file, args.out))
     else:
-        from .evals import run_all
+        from .evals import report, run_all
+
+        if args.report:
+            print(report(args.report), end="")
+            return
 
         sys.exit(0 if run_all(settings, Path(args.cases), set(args.only), Path(args.out)) else 1)
 

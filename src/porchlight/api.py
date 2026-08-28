@@ -1,0 +1,312 @@
+"""The HTTP API. It returns data only; how a chat looks is up to the client.
+
+A client first asks for a visitor key and then sends it as a bearer token with every request.
+"""
+
+import json
+import logging
+import threading
+from collections.abc import Iterator
+from typing import Annotated, Literal
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from . import decide, tools
+from .agent import Agent, Turn
+from .catalog import FEATURES, KINDS, SORTS, Catalog, Filters
+from .config import Settings
+from .geo import NEARBY_KINDS, Maps
+from .model import Model, ModelUnavailable, OllamaModel
+from .store import Profile, Store
+
+log = logging.getLogger(__name__)
+
+
+class PageFilters(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    deal: Literal["sale", "rent"] = "sale"
+    price_min: int | None = None
+    price_max: int | None = None
+    beds_min: int | None = None
+    baths_min: float | None = None
+    kinds: list[Literal[KINDS]] = []
+    areas: list[str] = Field(default_factory=list, max_length=20)
+    features: list[Literal[FEATURES]] = []
+    sort: Literal[SORTS] = "newest"
+
+
+class Page(BaseModel):
+    """What the user is looking at, so that "this one" makes sense."""
+
+    kind: Literal["home", "search", "saved", "chat"] = "chat"
+    home: str | None = Field(None, max_length=20)
+    filters: PageFilters | None = None
+
+
+class NewMessage(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+    page: Page = Page()
+
+
+class RankRequest(BaseModel):
+    """Rerank homes with other settings, without the model. Nothing is saved."""
+
+    model_config = ConfigDict(extra="forbid")
+    homes: list[str] = Field(min_length=1, max_length=50)
+    hour_value: float | None = Field(None, ge=0, le=300)
+    down_payment: int | None = Field(None, ge=0)
+    rate: float | None = Field(None, ge=0, le=20)
+    trips: float | None = Field(None, ge=0, le=21)
+
+
+def create_app(settings: Settings | None = None, model: Model | None = None, store: Store | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    catalog, maps = Catalog.bundled(), Maps(live=settings.live_maps)
+    store = store or Store(settings.database)
+    agent = Agent(model or OllamaModel(settings.model, settings.ollama_url))
+    busy: set[str] = set()
+    busy_lock = threading.Lock()
+
+    app = FastAPI(title="Porchlight agent", version="1", docs_url="/docs", redoc_url=None)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(settings.origins),
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
+
+    def visitor(authorization: Annotated[str, Header()] = "") -> int:
+        found = store.visitor(authorization.removeprefix("Bearer ").strip())
+        if found is None:
+            raise HTTPException(401, "Unknown visitor. POST /v1/visitors for a key.")
+        return found
+
+    Visitor = Annotated[int, Depends(visitor)]
+
+    def own_chat(chat_id: str, who: Visitor) -> dict:
+        chat = store.chat(who, chat_id)
+        if chat is None:
+            raise HTTPException(404, "No such chat.")
+        return chat
+
+    OwnChat = Annotated[dict, Depends(own_chat)]
+
+    def a_home(home_id: str):
+        home = catalog.find(home_id)
+        if home is None:
+            raise HTTPException(404, "No such home.")
+        return home
+
+    def desk_for(who: int, state: dict | None = None, page: Page | None = None) -> tools.Desk:
+        state, page = state or {}, page or Page()
+        open_home = catalog.find(page.home) if page.kind == "home" and page.home else None
+        on_search = page.kind == "search" and page.filters
+        filters = _filters(page.filters.model_dump() if on_search else state.get("filters"))
+        return tools.Desk(
+            catalog=catalog, maps=maps, profile=store.profile(who), saved=store.saved(who),
+            shown=list(state.get("shown", [])), filters=filters, page_home=open_home.id if open_home else None,
+        )  # fmt: skip
+
+    @app.get("/v1/health")
+    def health() -> dict:
+        return {"ok": True, "model": settings.model, "homes": len(catalog.homes), "live_maps": maps.live}
+
+    @app.get("/v1/options")
+    def options() -> dict:
+        """The words filters accept, so clients don't hard-code them."""
+        return {
+            "areas": [{"name": a.name, "lat": a.lat, "lon": a.lon} for a in maps.areas],
+            "features": FEATURES, "kinds": KINDS, "sorts": SORTS, "nearby": NEARBY_KINDS,
+        }  # fmt: skip
+
+    @app.post("/v1/visitors", status_code=201)
+    def new_visitor() -> dict:
+        return {"key": store.new_visitor()}
+
+    @app.delete("/v1/visitors/me", status_code=204)
+    def forget_me(who: Visitor) -> None:
+        store.forget(who)
+
+    @app.get("/v1/profile")
+    def get_profile(who: Visitor) -> Profile:
+        return store.profile(who)
+
+    @app.put("/v1/profile")
+    def put_profile(profile: Profile, who: Visitor) -> Profile:
+        if unknown := [w for w in profile.wishes if w not in FEATURES]:
+            raise HTTPException(422, f"Not a known feature: {', '.join(unknown)}")
+        store.set_profile(who, profile)
+        return profile
+
+    @app.get("/v1/places")
+    def find_place(q: Annotated[str, Query(min_length=2, max_length=120)], who: Visitor) -> dict:
+        spot = maps.locate(q)
+        if spot is None:
+            raise HTTPException(404, "Can't place that. Try a landmark or neighborhood.")
+        return {"name": spot.name, "lat": spot.lat, "lon": spot.lon}
+
+    # Homes
+    @app.get("/v1/homes")
+    def homes(
+        deal: Literal["sale", "rent"] = "sale",
+        price_min: int | None = None,
+        price_max: int | None = None,
+        beds_min: int | None = None,
+        baths_min: float | None = None,
+        kind: Annotated[list[str], Query()] = [],  # noqa: B006
+        area: Annotated[list[str], Query()] = [],  # noqa: B006
+        feature: Annotated[list[str], Query()] = [],  # noqa: B006
+        sort: str = "newest",
+        limit: Annotated[int, Query(ge=1, le=250)] = 24,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> dict:
+        filters = Filters(
+            deal=deal, price_min=price_min, price_max=price_max, beds_min=beds_min, baths_min=baths_min,
+            kinds=tuple(kind), areas=tuple(area), features=tuple(feature), sort=sort,
+        )  # fmt: skip
+        hits = catalog.search(filters)
+        return {"total": len(hits), "homes": [h.as_dict() for h in hits[offset : offset + limit]]}
+
+    @app.get("/v1/homes/{home_id}")
+    def home(home_id: str, who: Visitor) -> dict:
+        found = a_home(home_id)
+        desk = desk_for(who)
+        scored = decide.score(found, desk.priorities(), desk.assumptions(), maps)
+        return {
+            **scored.as_dict(),
+            "saved": found.id in desk.saved,
+            "similar": [h.as_dict() for h in catalog.similar(found)],
+            "notes": desk.assumptions().notes(found.deal),
+        }
+
+    @app.post("/v1/rank")
+    def rank(request: RankRequest, who: Visitor) -> dict:
+        pool = [a_home(h) for h in dict.fromkeys(request.homes)]
+        return tools.build_ranking(
+            desk_for(who), pool, request.hour_value, request.down_payment, request.rate, request.trips
+        )["block"]  # fmt: skip
+
+    @app.get("/v1/saved")
+    def saved(who: Visitor) -> dict:
+        return {"homes": [h.as_dict() for h in map(catalog.find, store.saved(who)) if h]}
+
+    @app.put("/v1/saved/{home_id}", status_code=204)
+    def save(home_id: str, who: Visitor) -> None:
+        store.set_saved(who, a_home(home_id).id, True)
+
+    @app.delete("/v1/saved/{home_id}", status_code=204)
+    def unsave(home_id: str, who: Visitor) -> None:
+        store.set_saved(who, a_home(home_id).id, False)
+
+    # Chats
+    @app.get("/v1/chats")
+    def chats(who: Visitor) -> dict:
+        return {"chats": store.chats(who)}
+
+    @app.post("/v1/chats", status_code=201)
+    def new_chat(who: Visitor) -> dict:
+        return {"id": store.new_chat(who, "New chat")}
+
+    @app.get("/v1/chats/{chat_id}")
+    def read_chat(chat: OwnChat) -> dict:
+        messages = [{"id": m["id"], "role": m["role"], "text": m["text"], "created": m["created"], **_public(m["extra"])}
+                    for m in store.messages(chat["id"])]  # fmt: skip
+        return {"id": chat["id"], "title": chat["title"], "messages": messages}
+
+    @app.delete("/v1/chats/{chat_id}", status_code=204)
+    def delete_chat(chat: OwnChat, who: Visitor) -> None:
+        store.delete_chat(who, chat["id"])
+
+    @app.post("/v1/chats/{chat_id}/messages")
+    def send(message: NewMessage, chat: OwnChat, who: Visitor) -> Response:
+        """Send a message. The reply is a stream of server-sent events: status, block, answer, error."""
+        chat_id, text = chat["id"], message.text.strip()
+        if not text:
+            raise HTTPException(422, "The message is empty.")
+        with busy_lock:
+            if chat_id in busy:
+                raise HTTPException(409, "Still answering the last message in this chat.")
+            busy.add(chat_id)
+        try:
+            desk = desk_for(who, chat["state"], message.page)
+            before = desk.profile.model_copy(deep=True), list(desk.saved)
+            history = _history(store.messages(chat_id))
+            store.add_message(chat_id, "user", text)
+            if not history:
+                store.rename_chat(chat_id, _title(text))
+        except Exception:
+            busy.discard(chat_id)
+            raise
+
+        def finish(turn: Turn) -> dict:
+            extra = {"blocks": turn.blocks, "sources": turn.sources, "follow_ups": turn.follow_ups,
+                     "tools": turn.tools, "repaired": turn.repaired}  # fmt: skip
+            number = store.add_message(chat_id, "assistant", turn.text, extra)
+            state = {"shown": desk.shown, "filters": desk.filters.as_dict() if desk.filters else None}
+            store.set_state(chat_id, state)
+            if desk.profile != before[0]:
+                store.set_profile(who, desk.profile)
+            for home_id in set(desk.saved) ^ set(before[1]):
+                store.set_saved(who, home_id, home_id in desk.saved)
+            return {"id": number, "text": turn.text, **_public(extra)}
+
+        def events() -> Iterator[str]:
+            try:
+                for kind, value in agent.turn(desk, text, history, _page_text(desk, message.page)):
+                    if kind == "status":
+                        yield _event("status", {"text": value})
+                    elif kind == "block":
+                        yield _event("block", value)
+                    else:
+                        yield _event("answer", finish(value))
+            except ModelUnavailable as error:
+                log.warning("model unavailable: %s", error)
+                yield _event("error", {"text": "The language model isn't reachable right now. Try again in a moment."})
+            except Exception:
+                log.exception("turn failed")
+                yield _event("error", {"text": "Something went wrong while answering. Try again."})
+            finally:
+                busy.discard(chat_id)
+
+        return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
+
+    return app
+
+
+def _event(name: str, data: dict) -> str:
+    return f"event: {name}\ndata: {json.dumps(data)}\n\n"
+
+
+def _public(extra: dict) -> dict:
+    return {key: extra.get(key, []) for key in ("blocks", "sources", "follow_ups")}
+
+
+def _title(text: str) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= 48 else text[:47].rsplit(" ", 1)[0] + "…"
+
+
+def _history(messages: list[dict]) -> list[dict]:
+    """Earlier turns for the model. A message that never got an answer is left out."""
+    turns = []
+    for asked, answered in zip(messages, messages[1:], strict=False):
+        if asked["role"] == "user" and answered["role"] == "assistant":
+            turns += [{"role": "user", "content": asked["text"]}, {"role": "assistant", "content": answered["text"]}]
+    return turns
+
+
+def _filters(data: dict | None) -> Filters | None:
+    return Filters(**{k: tuple(v) if isinstance(v, list) else v for k, v in data.items()}) if data else None
+
+
+def _page_text(desk: tools.Desk, page: Page) -> str:
+    if desk.page_home:
+        return f'The user has this listing open: {desk.catalog.find(desk.page_home).line()}. "This home" means it.'
+    if page.kind == "search" and desk.filters:
+        return f"The user is on the search page, filtered to: {desk.filters.describe()}."
+    if page.kind == "saved":
+        return "The user is on their saved homes page."
+    return ""

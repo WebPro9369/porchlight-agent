@@ -34,10 +34,24 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 | Finding homes | "3-bed houses under $600k with a yard, within 20 minutes of UT" |
 | The best one for you | "I work at the Capitol four days a week. Which should I pick?" |
 | What-ifs | "What if I only go in once a week?" "What if I put 10% down?" |
+| Two people | "I work downtown and my partner works at Dell in Round Rock. Which home suits us both?" |
+| Rent or buy | "Would I be better off renting? I might stay five years" |
+| Your taste | "I'd rather have PL-110 than PL-102" |
+| Several things | "Save the first one, find similar homes and tell me today's rates" |
 | Costs | "What would this cost me each month on a 15-year loan?" |
 | Budget | "We make $140k, owe $450 a month and have $90k saved" |
 | Places | "What groceries are near PL-118?" "How long is the drive to the airport?" |
 | Areas | "How do prices in East Austin and Pflugerville compare?" |
+
+Behind those answers:
+
+- **It learns what you value.** Pick between pairs of homes and it works out what your time, space and favorite features are worth
+  to you, with a range. Ten choices bring the typical error to 15% in simulation. [How](docs/learning.md)
+- **It says how solid an answer is.** Every ranking is tested 400 times against different rates, repairs and traffic: "best in 82 of
+  100 tests". [How](docs/decisions.md)
+- **It finishes what you asked.** A message with several requests becomes steps, and an answer that skips one goes back.
+- **It takes your listings.** Import a CSV or JSON file with standard RESO field names. [How](docs/listings.md)
+- **It runs on the model you choose:** Ollama, any OpenAI-compatible server, or Claude. [How](docs/models.md)
 
 It declines legal, tax and investment questions, won't value a home, and never describes an area by who lives there.
 
@@ -48,6 +62,9 @@ A small local model makes mistakes, so the agent doesn't trust it with facts:
 - **Tools do every calculation.** The model only chooses tools and writes one to three sentences.
 - **Every number is checked** against the tool results before an answer goes out. So are the features it says a home has.
 - **Invented inputs are dropped.** If the model fills in an income you never gave, the agent asks you instead.
+- **Conclusions are checked too.** An answer can't favor buying when the numbers favor renting, or skip the home that ranked first.
+- **Listing text can't give orders.** Sentences aimed at an assistant are removed when listings load.
+- **Every answer keeps a record** of its model calls, tools, checks and held-back drafts.
 - **A failed draft goes back once.** If the second fails too, the reply is built from the results without the model.
 
 [docs/architecture.md](docs/architecture.md) follows a message through the system. [docs/safety.md](docs/safety.md) covers
@@ -55,12 +72,14 @@ fair housing and other limits, and [docs/api.md](docs/api.md) describes the API.
 
 ## Settings
 
-All are environment variables, and all are optional.
+All are environment variables, and all are optional. [.env.example](.env.example) has them ready to copy.
 
 | Variable | Default | |
 |---|---|---|
+| `PORCHLIGHT_PROVIDER` | `ollama` | `ollama`, `openai` or `anthropic` |
 | `PORCHLIGHT_MODEL` | `qwen3:8b` | Model name |
-| `PORCHLIGHT_OLLAMA_URL` | `http://127.0.0.1:11434` | Where Ollama runs |
+| `PORCHLIGHT_MODEL_URL` | the provider's usual address | Where the model server is |
+| `PORCHLIGHT_LISTINGS` | the sample homes | A file made by `porchlight import` |
 | `PORCHLIGHT_DATABASE` | `var/porchlight.db` | Chats, saved homes and priorities |
 | `PORCHLIGHT_LIVE_MAPS` | `0` | `1` sends addresses to Nominatim and routes to OSRM, both outside servers |
 | `PORCHLIGHT_ORIGINS` | `http://localhost:5180,http://127.0.0.1:5180` | Sites allowed to call the API |

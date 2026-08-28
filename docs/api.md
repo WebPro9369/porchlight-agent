@@ -21,8 +21,9 @@ access to those chats.
 | Event | Data | When |
 |---|---|---|
 | `status` | `{"text": "Searching homes"}` | A step started |
+| `plan` | `{"steps": [{"goal", "done"}]}` | The message holds several requests, and again as each is done |
 | `block` | A block, see below | A tool finished |
-| `answer` | `{"id", "text", "blocks", "sources", "follow_ups"}` | Once, last. Its blocks replace those already sent |
+| `answer` | `{"id", "text", "blocks", "sources", "follow_ups", "plan"}` | Once, last. Its blocks replace those already sent |
 | `error` | `{"text": "..."}` | Instead of `answer` |
 
 The text arrives whole, not word by word, because it is checked before it is sent. A chat answers one message at a time and
@@ -37,11 +38,23 @@ A block is plain data with a `type`. Clients decide how it looks and should igno
 | `homes` | A list of homes, with the total that matched |
 | `empty` | What was searched for, and changes that would give results |
 | `home` | One home, its monthly cost and trips |
-| `ranking` | Homes in order, with cost parts, travel, trade-offs and the tipping point |
+| `ranking` | Homes in order, with cost parts, travel, trade-offs, the tipping point and how often the winner still wins |
+| `together` | Homes for two people, with what each gives up, and the fairest |
+| `horizon` | Renting against buying, year by year, for three rates of price growth |
+| `learning` | What someone's choices show, with ranges |
 | `comparison` | Two to four homes, with the best marked |
 | `cost`, `affordability`, `rates` | Money figures, with the assumptions behind them |
 | `travel`, `nearby`, `area` | Drive times, places and area figures |
 | `profile`, `saved` | What a message changed |
+
+## Learning from choices
+
+`GET /v1/learning/question` returns the two homes worth asking about. `POST /v1/choices` with `{"chosen", "over"}` records the
+answer and returns what is known so far, as does `GET /v1/learning`. `DELETE /v1/choices` forgets them.
+
+## How an answer was made
+
+`GET /v1/chats/{id}/messages/{message}/trace` returns every model call, tool and check in order, with milliseconds and token counts.
 
 ## Without the model
 

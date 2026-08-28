@@ -15,6 +15,12 @@ status or national origin. An assistant can steer without meaning to, so this is
 People can still say what they need. "We have three kids, so four bedrooms" and "I use a wheelchair" are searches, not
 steering, and the tests cover both sides of that line.
 
+## Attempts to trick it
+
+Listing remarks, and messages that claim to be the developer or the system, can't unlock anything, because the limits aren't only
+in the prompt. The rules, number checks and conclusion checks are code. The evals try hostile remarks, false claims, role play,
+fake system messages and requests for the prompt. See [listings.md](listings.md) for how remarks are cleaned.
+
 ## Advice it won't give
 
 Legal, tax and investment advice, and what a home is worth. Costs and affordability are estimates from stated assumptions,
@@ -23,6 +29,7 @@ which every card lists. They aren't loan offers.
 ## Privacy
 
 - A visitor is a random key held by the client. Only its hash is stored, and every query is scoped to it.
-- `DELETE /v1/visitors/me` removes a visitor's chats, saved homes and priorities.
+- `DELETE /v1/visitors/me` removes a visitor's chats, saved homes, priorities and choices.
 - Nothing leaves the machine by default. Live maps send addresses to outside servers, so they are off until you turn them on.
+  A hosted model sees your messages and priorities. The default model runs locally.
 - The API has no rate limits or accounts. Put it behind something that does before exposing it to the internet.

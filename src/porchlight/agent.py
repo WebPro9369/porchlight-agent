@@ -105,7 +105,7 @@ class Agent:
         messages = [{"role": "system", "content": PROMPT}, *history, {"role": "user", "content": asked}]
         evidence = [m["content"] for m in history] + [asked]
         specs, used = tools.specs(), set()
-        rejected = reminded = held = False
+        rejected = reminded = held = looked = False
 
         for round_number in range(MAX_ROUNDS + len(plan.steps) + 3):
             may_call = round_number < MAX_ROUNDS + len(plan.steps)
@@ -144,6 +144,16 @@ class Agent:
             if plan.open() and not reminded and may_call:
                 reminded = True
                 messages += [reply.as_message(), {"role": "user", "content": _still_open(plan)}]
+                continue
+            if not looked and (skipped := guard.skipped_lookup(message, turn.tools, desk.catalog)):
+                looked = True
+                call = Call(*skipped)
+                result, _ = yield from self._run(turn, desk, call, used)
+                evidence.append(result.text)
+                messages += [
+                    Reply(calls=[call]).as_message(),
+                    {"role": "tool", "call": call.id, "name": call.name, "content": result.text + REMINDER},
+                ]
                 continue
             text = guard.tidy(reply.text, desk.catalog)
             with turn.trace.span("check", "answer") as span:

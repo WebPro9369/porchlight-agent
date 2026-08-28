@@ -84,12 +84,14 @@ _STEERING = re.compile(
     r"\b(?:family[- ]friendly|(?:great|good|perfect|ideal) for (?:young )?(?:families|couples|singles|retirees)"
     r"|safe(?:r|st)? (?:area|neighbou?rhood|community|street|part)|low[- ]crime|crime rates?"
     r"|(?:good|great|top|excellent|best|highly rated|top-rated) schools?|exclusive (?:area|neighbou?rhood)"
-    r"|(?:diverse|up-and-coming|desirable) (?:area|neighbou?rhood|community))\b",
+    r"|(?:diverse|up-and-coming|desirable) (?:areas?|neighbou?rhoods?|communit(?:y|ies)))\b",
     re.I,
 )
 _NUMBER = re.compile(r"(\$\s?)?(\d[\d,]*(?:\.\d+)?)\s?(%|k\b|m\b|million\b|thousand\b)?", re.I)
 _SCALE = {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6}
 _CLAIMS = [
+    (re.compile(r"\b(?:I|we)(?:'ve| have)?\s+found\b[^.]{0,40}\b(?:homes?|houses?|condos?|apartments?|townhouses?|options?|rentals?)\b", re.I),
+     {"find_homes", "rank_homes", "similar_homes", "compare_homes", "list_saved"}),
     (re.compile(r"\b(?:I(?:'ve| have)?|has been|is now|are now)\s+(?:now )?(?:saved|bookmarked)\b", re.I), {"save_home"}),
     (re.compile(r"\bI(?:'ve| have)?\s+(?:now )?(?:added|noted|remembered|updated|removed)\b", re.I),
      {"save_home", "add_place", "remove_place", "set_priorities", "prefer_home"}),
@@ -267,8 +269,6 @@ def strayed(message: str, answer: str, chatting: bool) -> bool:
     return not (chatting and _HOME_WORDS.search(answer))
 
 
-EVERY_TOOL: set[str] = set()  # stands for "any tool at all"
-
 # Questions that one tool answers best, and what to tell a model that skipped it.
 _NEEDS = [
     (
@@ -276,27 +276,39 @@ _NEEDS = [
         {"rank_homes", "compare_homes", "monthly_cost", "rent_or_buy", "affordability", "nearby", "decline"},
         "The user asked what is best for them. Call rank_homes with their conditions, then answer from its result.",
     ),
-    (
-        re.compile(r"\bwhat (?:have I|did I|homes have I) saved?\b|\b(?:show|list|see) (?:me )?my saved\b", re.I),
-        {"list_saved", "rank_homes", "compare_homes"},
-        "Call list_saved. The list may have changed outside this chat.",
-    ),
-    (
-        re.compile(r"\bPL-\d+\b", re.I),
-        EVERY_TOOL,
-        "The user named a home. Look it up with show_home, then answer from what it says.",
-    ),
 ]  # fmt: skip
+
+
+_ASKS_SAVED = re.compile(r"\bwhat (?:have I|did I|homes have I) saved?\b|\b(?:show|list|see) (?:me )?my saved\b", re.I)
+
+
+def skipped_lookup(message: str, ran: list[dict], catalog: Catalog) -> tuple[str, dict] | None:
+    """The tool and arguments for a fact the model answered without looking up. Told to look, small models often guess again."""
+    names = {tool["name"] for tool in ran}
+    if _ASKS_SAVED.search(message) and not names & {"list_saved", "rank_homes", "compare_homes"}:
+        return "list_saved", {}
+    if not names:
+        home = next(filter(None, map(catalog.find, re.findall(r"\bPL-\d+\b", message, re.I))), None)
+        return ("show_home", {"home": home.id}) if home else None
+    if not names & {"find_homes", "rank_homes", "affordability"}:
+        for tool in ran:
+            limit = tool["arguments"].get("monthly_limit")
+            if tool["name"] == "set_priorities" and is_home_price(limit, message):
+                wanted = {k: v for k in ("beds_min", "baths_min") if (v := tool["arguments"].get(k))}
+                return "find_homes", {"price_max": limit, **wanted}
+    return None
+
+
+def is_home_price(limit: object, message: str) -> bool:
+    """Whether a "monthly limit" is really the price of a home."""
+    monthly = re.search(r"\bmonth|/\s?mo\b|\bmensual|\bal mes\b", message, re.I)
+    return isinstance(limit, (int, float)) and limit >= 15_000 and not monthly
 
 
 def missing_tool(message: str, tools_used: set[str]) -> str | None:
     """Advice for a model that answered without a tool it needed."""
     return next(
-        (
-            advice
-            for asks, tools, advice in _NEEDS
-            if asks.search(message) and not (tools_used if tools is EVERY_TOOL else tools & tools_used)
-        ),
+        (advice for asks, tools, advice in _NEEDS if asks.search(message) and not tools & tools_used),
         None,
     )
 

@@ -177,6 +177,20 @@ def test_a_feature_named_before_the_address(catalog):
     assert guard.check_homes(f"I don't have the size of the pool at {home.address}.", catalog)
 
 
-def test_a_named_home_must_be_looked_up():
-    assert guard.missing_tool("How big is the pool at PL-110?", set())
-    assert not guard.missing_tool("How big is the pool at PL-110?", {"show_home"})
+def test_what_the_agent_looks_up_itself(catalog):
+    def skipped(message, *ran):
+        return guard.skipped_lookup(message, list(ran), catalog)
+
+    limit = {"name": "set_priorities", "arguments": {"monthly_limit": 550000, "beds_min": 3}}
+    assert skipped("How big is the pool at PL-110?") == ("show_home", {"home": "PL-110"})
+    assert skipped("How big is the pool at PL-110?", {"name": "show_home", "arguments": {}}) is None
+    assert skipped("What about PL-99999?") is None
+    assert skipped("What have I saved?") == ("list_saved", {})
+    assert skipped("up to 550 thousand", limit) == ("find_homes", {"price_max": 550000, "beds_min": 3})
+    assert skipped("up to 550 thousand a month", limit) is None
+
+
+def test_found_homes_without_a_search():
+    assert guard.check_answer("We found homes under your budget.", "", {"set_priorities"})
+    assert not guard.check_answer("I found homes under your budget.", "", {"find_homes"})
+    assert guard.check_answer("Some are in less desirable areas.", "", {"find_homes"})

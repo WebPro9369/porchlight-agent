@@ -89,3 +89,17 @@ def test_asking_for_the_best_needs_a_ranking(desk):
 def test_fallback_is_built_from_the_result(desk, tool, arguments, says):
     turn, _, _ = play(desk, "help me", call(tool, **arguments), "It is $3,333,333.", "It is $4,444,444.")
     assert turn.fell_back and says in turn.text
+
+
+def test_the_agent_looks_up_what_the_model_skipped(desk):
+    turn, _, model = play(desk, "How big is the pool at PL-110?", "It is 40 feet long.", "It has no pool.")
+    assert [t["name"] for t in turn.tools] == ["show_home"] and turn.text == "It has no pool."
+    assert model.seen[-1][-1]["role"] == "tool"
+
+
+def test_a_price_taken_for_a_monthly_limit_still_gets_a_search(desk):
+    said = "We can spend up to 550 thousand on a place with at least three bedrooms"
+    turn, _, _ = play(
+        desk, said, call("set_priorities", monthly_limit=550000, beds_min=3), "We found homes.", "These fit your price."
+    )
+    assert turn.blocks[-1]["type"] == "homes" and desk.profile.monthly_limit is None

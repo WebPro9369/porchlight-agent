@@ -215,10 +215,26 @@ def named_kinds(message: str) -> list[str]:
     return [kind for pattern, kinds in _NAMED_KINDS if pattern.search(message) for kind in kinds]
 
 
+_DESTINATION = re.compile(
+    r"\b(?:works?|working|commutes?|study|studies|drives?|goes|go|job|office)\b (?:\w+ ){0,2}?(?:at|to|in|near)\b[^.?!;]*?(?=[.?!;]| and | but |$)",
+    re.I,
+)
+
+
+def _only_a_destination(message: str, area: str) -> bool:
+    """Whether the user named an area only as somewhere they go, not as somewhere to live."""
+    word = area.lower()
+    return word in message.lower() and word not in _DESTINATION.sub("", message).lower()
+
+
 def _filters(desk: Desk, args: FilterArgs, sort: str | None = None) -> tuple[Filters, list[str]]:
     notes, areas, kinds, features = [], [], [], []
-    for text in args.areas:
-        if text.lower() in ("austin", "austin tx", "austin, tx", "any", "all"):
+    # "Austin" means everywhere here, even beside a neighborhood the model added.
+    anywhere = any(
+        re.fullmatch(r"(?:greater |metro )?austin(?:,? (?:tx|texas))?|any\w*|all", a.strip(), re.I) for a in args.areas
+    )
+    for text in [] if anywhere else args.areas:
+        if _only_a_destination(desk.message, text):
             continue
         name, note = desk.area(text)
         areas.append(name)
@@ -353,6 +369,9 @@ class RankHomes(FilterArgs):
 
 def rank_homes(desk: Desk, args: RankHomes) -> Result:
     notes: list[str] = []
+    everyone = [*desk.profile.places, *(desk.profile.partner.places if desk.profile.partner else [])]
+    if args.trips is not None and all(p.trips == args.trips for p in everyone):
+        args.trips = None  # Small models repeat what is already saved. That isn't a what-if.
     if args.homes:
         pool, label = list({h.id: h for h in map(desk.home, args.homes)}.values()), "the homes chosen"
     else:
@@ -367,9 +386,8 @@ def rank_homes(desk: Desk, args: RankHomes) -> Result:
             pool, label, desk.filters = desk.catalog.search(filters), filters.describe(), filters
     if not pool:
         raise ToolError(f"No homes match: {label}. Loosen a condition.")
-    changing = any(v is not None for v in (args.hour_value, args.down_payment, args.rate, args.trips))
-    if desk.profile.partner and not changing:
-        return _rank_for_two(desk, pool, label, notes)
+    if desk.profile.partner:
+        return _rank_for_two(desk, pool, label, notes, args)
     ranking = build_ranking(desk, pool, args.hour_value, args.down_payment, args.rate, args.trips)
     top = ranking["scored"]
     desk.shown = [s.home.id for s in top]
@@ -405,10 +423,18 @@ def _learned_hour(desk: Desk) -> bool:
     return any(e.name == HOUR for e in desk.learned.sure())
 
 
-def _rank_for_two(desk: Desk, pool: list[Home], label: str, notes: list[str]) -> Result:
+def _rank_for_two(desk: Desk, pool: list[Home], label: str, notes: list[str], what_if: RankHomes) -> Result:
     names = ("You", desk.profile.partner.name)
-    wants = (desk.priorities(), desk.partner_priorities())
-    rows = together.rank_together(pool, wants, desk.assumptions(), Maps(live=False) if desk.maps.live else desk.maps)
+    mine, theirs = desk.priorities(), desk.partner_priorities()
+    if what_if.hour_value is not None:
+        mine = replace(mine, hour_value=what_if.hour_value)
+    if what_if.trips is not None:
+        mine, theirs = (
+            replace(w, places=tuple(replace(p, trips=what_if.trips) for p in w.places)) for w in (mine, theirs)
+        )
+    wants = (mine, theirs)
+    assumed = desk.assumptions(down_payment=what_if.down_payment, rate=what_if.rate)
+    rows = together.rank_together(pool, wants, assumed, Maps(live=False) if desk.maps.live else desk.maps)
     fair = together.fairest(rows)
     top = rows[: SHOWN - 1] if fair in rows[: SHOWN - 1] else [*rows[: SHOWN - 2], fair]
     desk.shown = [r.home.id for r in top]
@@ -426,8 +452,13 @@ def _rank_for_two(desk: Desk, pool: list[Home], label: str, notes: list[str]) ->
         "names": list(names),
         "homes": [r.as_dict() for r in top],
         "fairest": fair.home.id,
+        "places": [
+            {"name": p.name if who == "You" else f"{who}: {p.name}", "lat": p.lat, "lon": p.lon}
+            for who, want in zip(names, wants, strict=True)
+            for p in want.places
+        ],
         "about": {r.home.id: together.explain(r, ("you", names[1])) for r in top},
-        "notes": desk.assumptions().notes(top[0].home.deal),
+        "notes": assumed.notes(top[0].home.deal),
     }  # fmt: skip
     return Result("\n".join([text, *notes]), block, [_rate_source()] if top[0].home.deal == "sale" else [])
 

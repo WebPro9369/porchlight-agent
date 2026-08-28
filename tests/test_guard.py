@@ -125,3 +125,10 @@ def test_an_id_beside_its_address_is_said_once(catalog):
             guard.tidy(f"Try {home.id} {home.address} or {home.address}, {home.id}.", catalog)
             == f"Try {home.address} or {home.address}."
         )
+
+
+def test_the_answer_speaks_to_the_user(catalog):
+    assert (
+        guard.tidy("It is closest for the user and fits the user's budget.", catalog)
+        == "It is closest for you and fits your budget."
+    )

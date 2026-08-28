@@ -192,3 +192,20 @@ def test_a_mixed_up_owner_is_corrected(desk):
     tools.run(desk, "add_place", {"name": "Work", "where": "Dell Technologies, Round Rock", "who": "user"})
     assert desk.profile.places[0].where == "Downtown"
     assert desk.profile.partner.name == "Sam" and len(desk.profile.partner.places) == 1
+
+
+def test_a_workplace_is_not_a_place_to_live(desk):
+    desk.message = "I work downtown and my partner Sam works at Dell in Round Rock. Which home suits us both?"
+    block = tools.run(desk, "find_homes", {"areas": ["Round Rock"]}).block
+    assert not block["filters"].get("areas")
+    desk.message = "I work at Dell. Show me homes in Round Rock."
+    assert tools.run(desk, "find_homes", {"areas": ["Round Rock"]}).block["filters"]["areas"] == ["Round Rock"]
+    assert tools.run(desk, "find_homes", {"areas": ["Austin", "Round Rock"]}).block["filters"].get("areas") is None
+
+
+def test_two_people_can_ask_what_if(commuter):
+    tools.run(commuter, "add_place", {"name": "Work", "where": "Dell Technologies, Round Rock", "who": "partner"})
+    same = tools.run(commuter, "rank_homes", {"beds_min": 3, "trips": 5}).block
+    less = tools.run(commuter, "rank_homes", {"beds_min": 3, "trips": 1}).block
+    assert same["type"] == less["type"] == "together"
+    assert less["homes"][0]["hours"][1] < same["homes"][0]["hours"][1]

@@ -234,6 +234,8 @@ def tidy(answer: str, catalog: Catalog) -> str:
         home = catalog.find(match[0])
         return home.address if home else match[0]
 
+    answer = re.sub(r"\bthe user's\b", "your", answer)
+    answer = re.sub(r"\b(for|to|than|by|with|against) the user\b", r"\1 you", answer)
     answer = re.sub(r"\s*\(PL-\d+\)", "", answer)
     answer = re.sub(r"\bPL-(?=\d+ [A-Z])", lambda m: "" if _street(answer[m.end() :], catalog) else m[0], answer)
     answer = re.sub(r"\bPL-\d+\b", address, answer)

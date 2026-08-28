@@ -77,6 +77,8 @@ class Agent:
             yield from self._think(turn, desk, message, history[-HISTORY:], page)
         if any(block["type"] in ("ranking", "together", "comparison") for block in turn.blocks):
             turn.blocks = [b for b in turn.blocks if b["type"] != "homes"]  # The ranking replaces the plain list.
+        profiles = [b for b in turn.blocks if b["type"] == "profile"]
+        turn.blocks = [b for b in turn.blocks if b["type"] != "profile" or b is profiles[-1]]  # Only where it ended up.
         turn.follow_ups = follow_ups(desk, turn)
         yield "done", turn
 

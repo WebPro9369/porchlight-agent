@@ -9,7 +9,7 @@
 The model must support tool calling. Keys are read from the environment and never stored or logged. With a hosted model, messages,
 priorities and tool results leave your machine.
 
-The published results are for `qwen3:8b`. If you switch, run `porchlight eval` and look at the failures.
+The [published results](evals.md) are for `qwen3:8b`. If you switch, run `porchlight eval` and look at the failures.
 
 ## Seeing what it did
 

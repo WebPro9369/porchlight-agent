@@ -91,6 +91,9 @@ All are environment variables, and all are optional. [.env.example](.env.example
 .venv/bin/porchlight eval  # conversations with the real model
 ```
 
+With `qwen3:8b` on a laptop, 26 of 29 conversations passed that were held back until the end, and 65 of the 68 used during
+development. [Every failure is listed](docs/evals.md), along with problems the checks missed.
+
 ## Data
 
 | What | Source |

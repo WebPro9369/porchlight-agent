@@ -1,7 +1,8 @@
 """Split a message that asks for several things into steps, and keep track of them.
 
-Small models tend to answer the first part of a long request and forget the rest. For such messages the model first lists
-the steps, the loop ticks them off as tools run, and an answer isn't accepted while a step is still open.
+Small models tend to answer the first part of a long request and forget the rest. So the steps are listed first, the loop
+ticks them off as tools run, and an answer isn't accepted while a step is still open. Common requests are spotted by rules,
+which cost nothing. When a message clearly asks for several things and the rules can't tell what, the model lists the steps.
 """
 
 import re
@@ -26,6 +27,31 @@ _COVERS = {
     "monthly_cost": {"show_home"},
     "compare_homes": {"rank_homes"},
 }
+
+_PARTNER = r"\bmy (?:wife|husband|partner|girlfriend|boyfriend|spouse|fianc[eé]e?)\b(?: [A-Z][a-z]+)?"
+_GOES = r"(?:works?|commutes?|studies|study|goes|go|drives?)"
+
+# What common words ask for. The order is the order the steps should run in.
+_SPOTS: list[tuple[str, str, str]] = [
+    (rf"\bI (?:\w+ )?{_GOES}\b (?:at|to|in|near|from|downtown)\b", "Add where you go", "add_place"),
+    (rf"{_PARTNER} (?:\w+ )?{_GOES}\b", "Add where your partner goes", "add_place"),
+    (r"\b(?:would be nice|nice to have|don't need (?:it|them)|would love|bonus)\b", "Note what you'd like", "set_priorities"),
+    (r"\b(?:rather have|prefer|like) PL-\d+ (?:\w+ )*?(?:than|over|to) PL-\d+", "Learn from your choice", "prefer_home"),
+    (r"\bsave (?:PL-\d+|it|this|that|the (?:first|second|third|top))\b", "Save the home", "save_home"),
+    (r"\b(?:best|suits? (?:us|me)|should (?:I|we) (?:buy|rent|pick|choose))\b(?!.{0,15}\brent or buy)", "Rank the homes", "rank_homes"),
+    (r"\b(?:find|show me|show|looking for)\b(?! (?:me )?similar)[^.?!]*\b(?:homes?|houses?|condos?|townhouses?|apartments?|rentals?|beds?|bedrooms?)\b", "Find homes", "find_homes"),
+    (r"\bsimilar\b", "Find similar homes", "similar_homes"),
+    (r"\b(?:rent(?:ing)? or buy(?:ing)?|buy(?:ing)? or rent(?:ing)?|(?:beats?|compared (?:with|to)) renting)\b", "Compare renting with buying", "rent_or_buy"),
+    (r"\bmonthly (?:cost|payment)|\bcost (?:me |us )?(?:a|per|each|every) month", "Work out the monthly cost", "monthly_cost"),
+    (r"\bafford\b", "Work out what you can afford", "affordability"),
+    (r"\b(?:mortgage|interest) rates?\b|\brates (?:today|now|are)\b|\b(?:today's|current) rates?\b|\bwhat (?:are|is) (?:the )?rates?\b", "Check mortgage rates", "mortgage_rates"),
+    (r"\b(?:how (?:long|far)|drive time|travel time)\b", "Check the drive", "travel_times"),
+    (r"\b(?:parks?|schools?|groceries|grocery stores?|supermarkets?|cafes?|restaurants?|libraries)\b[^.?!]{0,30}\b(?:near|nearby|around|close)\b|\bwhat's near(?:by)?\b", "Look at what's nearby", "nearby"),
+    (r"\bprices in\b|\bcompare (?:the )?(?:areas?|neighbou?rhoods?)\b", "Look at area prices", "area_facts"),
+]  # fmt: skip
+
+# Steps that change how homes are ranked, so they come before any ranking.
+FIRST = {"add_place", "set_priorities", "prefer_home"}
 
 PROMPT = """Split the user's message into the steps an assistant must do, in order. Use one step for each separate thing they
 asked for or told you. Don't add steps they didn't ask for. A place they go regularly is an add_place step. Things they would
@@ -56,11 +82,24 @@ class Plan:
                 return True
         return False
 
+    def before(self, tool: str) -> list[Step]:
+        """Open steps that must come before this tool."""
+        return [s for s in self.open() if s.tool in FIRST] if tool in ("rank_homes", "compare_homes") else []
+
     def open(self) -> list[Step]:
         return [step for step in self.steps if not step.done]
 
     def as_list(self) -> list[dict]:
         return [step.as_dict() for step in self.steps]
+
+
+def spot(message: str) -> Plan | None:
+    """The steps that rules can see, when there are at least two."""
+    text = message.replace("\u2019", "'")
+    steps = [Step(goal, tool) for pattern, goal, tool in _SPOTS if re.search(pattern, text, re.I)]
+    if any(s.tool == "rank_homes" for s in steps):
+        steps = [s for s in steps if s.tool != "find_homes"]
+    return Plan(steps[:MOST]) if len(steps) >= 2 else None
 
 
 def is_compound(message: str) -> bool:

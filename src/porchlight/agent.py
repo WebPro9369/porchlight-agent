@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 from . import guard, learn, tools
 from .model import Call, Model, Reply
-from .planner import Plan, is_compound, make_plan
+from .planner import FIRST, Plan, is_compound, make_plan, spot
 from .tools import Desk, Result
 from .trace import Trace
 
@@ -86,36 +86,45 @@ class Agent:
         desk.said = "\n".join([m["content"] for m in history if m["role"] == "user"] + [message])
         yield "status", "Thinking"
 
-        plan = Plan()
-        if is_compound(message):
+        plan = spot(message)
+        if plan is None and is_compound(message):
             yield "status", "Planning the steps"
-            plan = self._plan(turn, message, situation) or plan
-            if plan.steps:
-                yield "plan", plan.as_list()
+            plan = self._plan(turn, message, situation)
+        plan = plan or Plan()
+        if plan.steps:
+            yield "plan", plan.as_list()
 
         asked = f"<situation>\n{situation}\n</situation>\n\n{message}"
         if plan.steps:
             asked += "\n\nDo all of these, in order:\n" + "\n".join(
                 f"{i}. {s.goal} ({s.tool})" for i, s in enumerate(plan.steps, 1)
             )
+            asked += "\n\nThen answer with one sentence for each result."
         messages = [{"role": "system", "content": PROMPT}, *history, {"role": "user", "content": asked}]
         evidence = [m["content"] for m in history] + [asked]
         specs, used = tools.specs(), set()
-        rejected = reminded = False
+        rejected = reminded = held = False
 
         for round_number in range(MAX_ROUNDS + len(plan.steps) + 3):
             may_call = round_number < MAX_ROUNDS + len(plan.steps)
             reply = self._ask(turn, messages, specs, may_call)
             if reply.calls and may_call:
                 messages.append(reply.as_message())
-                for call in reply.calls:
+                # What changes the ranking runs before the ranking, whatever order the model used.
+                for call in sorted(reply.calls, key=lambda c: c.name not in FIRST):
+                    if not held and (first := plan.before(call.name)):
+                        held = True
+                        steps = "; ".join(f"{s.goal} ({s.tool})" for s in first)
+                        text = f"Not run yet. This would change the ranking, so do it first: {steps}. Then call {call.name} again."
+                        messages.append({"role": "tool", "call": call.id, "name": call.name, "content": text})
+                        continue
                     result, repeated = yield from self._run(turn, desk, call, used)
                     if result.final and not turn.blocks and not plan.steps:
                         turn.text = result.text
                         return
                     if not repeated:
                         evidence.append(result.text)
-                        if plan.tick(call.name):
+                        if not result.failed and plan.tick(call.name):
                             yield "plan", plan.as_list()
                     messages.append(
                         {"role": "tool", "call": call.id, "name": call.name, "content": result.text + REMINDER}
@@ -132,7 +141,9 @@ class Agent:
                 continue
             text = guard.tidy(reply.text, desk.catalog)
             with turn.trace.span("check", "answer") as span:
-                span["problems"] = problems = self._problems(desk, message, text, "\n".join(evidence), names, rejected)
+                span["problems"] = problems = self._problems(
+                    desk, message, text, "\n".join(evidence), names, turn.blocks, rejected
+                )
                 if problems:
                     span["draft"] = text
             if not problems:
@@ -194,12 +205,18 @@ class Agent:
         return result, False
 
     @staticmethod
-    def _problems(desk: Desk, message: str, text: str, evidence: str, used: set[str], rejected: bool) -> list[str]:
+    def _problems(
+        desk: Desk, message: str, text: str, evidence: str, used: set[str], blocks: list[dict], rejected: bool
+    ) -> list[str]:
         if not text:
             return ["The answer was empty."]
         if not rejected and (advice := guard.missing_tool(message, used)):
             return [advice]
-        return guard.check_answer(text, evidence, used) + guard.check_homes(text, desk.catalog)
+        return (
+            guard.check_answer(text, evidence, used)
+            + guard.check_homes(text, desk.catalog)
+            + guard.check_conclusion(text, blocks)
+        )
 
 
 def _still_open(plan: Plan) -> str:
@@ -234,9 +251,11 @@ def fallback(turn: Turn) -> str:
                 dict.fromkeys(block["about"][i] for i in (block["homes"][0]["home"]["id"], block["fairest"]))
             )
         case "horizon":
-            year = block["break_even"]["slow"]
-            when = f"from year {year}" if year else f"not within {block['years']} years"
-            return f"With prices rising 2% a year, buying {block['title']} costs less than renting {when}."
+            slow, steady = (_when(block["break_even"][k], block["years"]) for k in ("slow", "steady"))
+            return (
+                f"If prices rise 2% a year, {slow} for {block['title']}. If they rise 4% a year, {steady}."
+                " Nobody knows which it will be."
+            )
         case "cost" | "home":
             title = block["title"] if block["type"] == "cost" else block["home"]["address"]
             return f"{title} costs about ${block['cost']['total']:,} a month in all."
@@ -251,6 +270,10 @@ def fallback(turn: Turn) -> str:
             return "I'm not sure I got that right, so I'd rather not guess. Could you ask it another way?"
         case _:
             return "Here's what I found."
+
+
+def _when(year: int | None, years: int) -> str:
+    return f"buying costs less than renting from year {year}" if year else f"renting costs less for all {years} years"
 
 
 def describe(desk: Desk, page: str) -> str:

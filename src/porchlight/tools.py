@@ -28,6 +28,7 @@ class Result:
     block: dict | None = None
     sources: list[dict] = field(default_factory=list)
     final: bool = False  # the text is the whole answer; the model adds nothing
+    failed: bool = False  # nothing was done; the text says why
 
 
 class ToolError(Exception):
@@ -442,7 +443,7 @@ def prefer_home(desk: Desk, args: PreferHome) -> Result:
     desk.choices.append(choice)
     found = desk.learned
     sure = [describe(e) for e in found.sure()]
-    text = f"Noted: {chosen.address} over {over.address}. {found.choices} choices so far. "
+    text = f"Noted: {chosen.address} over {over.address}. {found.choices} {'choice' if found.choices == 1 else 'choices'} so far. "
     text += (
         f"What they show: {'; '.join(sure)}. Rankings now use this." if sure else "Too few to be sure of anything yet."
     )
@@ -805,8 +806,12 @@ def _owner(desk: Desk, who: str, name: str | None) -> Profile | Partner:
         return desk.profile
     if desk.profile.partner is None:
         desk.profile.partner = Partner()
-    if name:
-        desk.profile.partner.name = name.strip()[:40] or desk.profile.partner.name
+    # Small models often leave the name out, even when the user gave it.
+    given = re.search(
+        r"\bmy (?:wife|husband|partner|girlfriend|boyfriend|spouse|fianc[eé]e?),? ([A-Z][a-z]+)", desk.message
+    )
+    if name := (name or "").strip()[:40] or (given and given[1]):
+        desk.profile.partner.name = name
     return desk.profile.partner
 
 
@@ -935,11 +940,11 @@ def run(desk: Desk, name: str, arguments: dict) -> Result:
     """Run one call. Mistakes come back as text the model can act on."""
     tool = TOOLS.get(name)
     if tool is None:
-        return Result(f"There is no tool called {name}.")
+        return Result(f"There is no tool called {name}.", failed=True)
     try:
         return tool.run(desk, tool.args(**arguments))
     except ValidationError as error:
         problems = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors())
-        return Result(f"The arguments were not usable: {problems}.")
+        return Result(f"The arguments were not usable: {problems}.", failed=True)
     except ToolError as error:
-        return Result(str(error))
+        return Result(str(error), failed=True)

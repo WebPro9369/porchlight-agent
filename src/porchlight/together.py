@@ -59,11 +59,12 @@ def fairest(rows: list[Shared]) -> Shared:
 
 
 def explain(row: Shared, names: tuple[str, str]) -> str:
-    a, b = row.regret
-    if max(a, b) < 50:
+    """Who gives up what at this home. A name of "you" gets matching grammar."""
+    if max(row.regret) < 50:
         return f"{row.home.address} suits you both about as well as anything here."
-    worse, better = (0, 1) if a >= b else (1, 0)
-    text = f"At {row.home.address}, {names[worse]} gives up about ${row.regret[worse]:,} a month against their own favorite"
+    worse, better = (0, 1) if row.regret[0] >= row.regret[1] else (1, 0)
+    verb, own = ("give", "your") if names[worse] == "you" else ("gives", "their")
+    text = f"At {row.home.address}, {names[worse]} {verb} up about ${row.regret[worse]:,} a month against {own} own favorite"
     if row.regret[better] < 50:
         return f"{text}, and it is close to ideal for {names[better]}."
     return f"{text}, and {names[better]} about ${row.regret[better]:,}."

@@ -5,12 +5,14 @@ has passed the checks, never as raw model output.
 """
 
 import json
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from dataclasses import dataclass, field
 
-from . import guard, tools
-from .model import Model
-from .tools import Desk
+from . import guard, learn, tools
+from .model import Call, Model, Reply
+from .planner import Plan, is_compound, make_plan
+from .tools import Desk, Result
+from .trace import Trace
 
 MAX_ROUNDS = 5
 HISTORY = 12  # messages of earlier conversation the model sees
@@ -25,6 +27,8 @@ PROMPT = """You are Porchlight, a home-shopping assistant for the Austin, Texas 
 How you work
 - Use a tool for every fact about homes, prices, costs, rates, travel or areas. Never work out or guess a number yourself.
 - If the user names a place they go regularly, call add_place first. If they say what they would like but don't need, call set_priorities.
+- If they say they like one home more than another, call prefer_home.
+- If they mention a partner's work or wishes, use add_place or set_priorities with who set to partner.
 - Then do what they asked in the same turn. For "best", "which one", "worth it" or "what if", call rank_homes.
 - The user sees each tool's result as a card. So answer in one to three short sentences: the main finding, and the trade-off that matters. Don't list what the card shows.
 - Refer to homes by address, not by id.
@@ -48,94 +52,166 @@ class Turn:
     blocks: list[dict] = field(default_factory=list)
     sources: list[dict] = field(default_factory=list)
     follow_ups: list[str] = field(default_factory=list)
+    plan: list[dict] = field(default_factory=list)
     tools: list[dict] = field(default_factory=list)
     fell_back: bool = False  # the model's words never passed, so the text was built from the results
-    repaired: list[str] = field(default_factory=list)  # problems found in a draft that was held back
+    repaired: list[str] = field(default_factory=list)  # problems found in drafts that were held back
+    trace: Trace = field(default_factory=Trace)
+
+
+Event = tuple[str, object]
 
 
 class Agent:
     def __init__(self, model: Model):
         self.model = model
 
-    def turn(self, desk: Desk, message: str, history: list[dict], page: str = "") -> Iterator[tuple[str, object]]:
-        """Yields ("status", text) and ("block", data), then ("done", Turn)."""
+    def turn(self, desk: Desk, message: str, history: list[dict], page: str = "") -> Iterator[Event]:
+        """Yields ("status", text), ("plan", steps) and ("block", data) as they happen, then ("done", Turn)."""
         turn = Turn()
-        if topic := guard.check_message(message):
+        with turn.trace.span("check", "message") as span:
+            topic = span["blocked"] = guard.check_message(message)
+        if topic:
             turn.text = guard.REPLIES[topic]
-            turn.follow_ups = follow_ups(desk, turn)
-            yield "done", turn
-            return
-
-        situation = describe(desk, page)
-        asked = f"<situation>\n{situation}\n</situation>\n\n{message}"
-        messages = [{"role": "system", "content": PROMPT}, *history[-HISTORY:], {"role": "user", "content": asked}]
-        desk.message = message
-        desk.said = "\n".join([m["content"] for m in history if m["role"] == "user"] + [message])
-        evidence = [m["content"] for m in history[-HISTORY:]] + [asked]
-        specs, used, retried = tools.specs(), set(), False
-
-        yield "status", "Thinking"
-        for step in range(MAX_ROUNDS + 2):
-            reply = self.model.reply(messages, specs if step < MAX_ROUNDS else [])
-            if reply.calls and step < MAX_ROUNDS:
-                messages.append({"role": "assistant", "content": reply.text, "tool_calls": [
-                    {"function": {"name": c.name, "arguments": c.arguments}} for c in reply.calls]})  # fmt: skip
-                for call in reply.calls:
-                    key = call.name + json.dumps(call.arguments, sort_keys=True, default=str)
-                    if key in used:
-                        text = "You already have this result. Answer the user now."
-                    else:
-                        used.add(key)
-                        if call.name in tools.TOOLS:
-                            yield "status", tools.TOOLS[call.name].doing
-                        result = tools.run(desk, call.name, call.arguments)
-                        turn.tools.append({"name": call.name, "arguments": call.arguments})
-                        if result.final:
-                            turn.text, turn.blocks, turn.sources = result.text, [], []
-                            turn.follow_ups = follow_ups(desk, turn)
-                            yield "done", turn
-                            return
-                        text = result.text
-                        evidence.append(text)
-                        if result.block:
-                            turn.blocks.append(result.block)
-                            yield "block", result.block
-                        turn.sources += [s for s in result.sources if s not in turn.sources]
-                    messages.append({"role": "tool", "tool_name": call.name, "content": text + REMINDER})
-                continue
-            names = {t["name"] for t in turn.tools}
-            if not names and (topic := guard.refusal_topic(reply.text)):
-                turn.text = guard.REPLIES[topic]
-                break
-            text = guard.tidy(reply.text, desk.catalog)
-            problems = self._problems(desk, message, text, "\n".join(evidence), names, retried)
-            if not problems:
-                turn.text = text
-                break
-            turn.repaired += problems
-            if retried:
-                break
-            retried = True
-            yield "status", "Checking the numbers"
-            messages += [
-                {"role": "assistant", "content": reply.text},
-                {"role": "user", "content": "Your draft has problems. " + " ".join(problems)
-                 + " Call a tool if you need a fact, or rewrite the answer. Reply with the answer only."},
-            ]  # fmt: skip
-        if not turn.text:
-            turn.text, turn.fell_back = fallback(turn), True
-        if any(block["type"] in ("ranking", "comparison") for block in turn.blocks):
+        else:
+            yield from self._think(turn, desk, message, history[-HISTORY:], page)
+        if any(block["type"] in ("ranking", "together", "comparison") for block in turn.blocks):
             turn.blocks = [b for b in turn.blocks if b["type"] != "homes"]  # The ranking replaces the plain list.
         turn.follow_ups = follow_ups(desk, turn)
         yield "done", turn
 
+    def _think(self, turn: Turn, desk: Desk, message: str, history: list[dict], page: str) -> Iterator[Event]:
+        situation = describe(desk, page)
+        desk.message = message
+        desk.said = "\n".join([m["content"] for m in history if m["role"] == "user"] + [message])
+        yield "status", "Thinking"
+
+        plan = Plan()
+        if is_compound(message):
+            yield "status", "Planning the steps"
+            plan = self._plan(turn, message, situation) or plan
+            if plan.steps:
+                yield "plan", plan.as_list()
+
+        asked = f"<situation>\n{situation}\n</situation>\n\n{message}"
+        if plan.steps:
+            asked += "\n\nDo all of these, in order:\n" + "\n".join(
+                f"{i}. {s.goal} ({s.tool})" for i, s in enumerate(plan.steps, 1)
+            )
+        messages = [{"role": "system", "content": PROMPT}, *history, {"role": "user", "content": asked}]
+        evidence = [m["content"] for m in history] + [asked]
+        specs, used = tools.specs(), set()
+        rejected = reminded = False
+
+        for round_number in range(MAX_ROUNDS + len(plan.steps) + 3):
+            may_call = round_number < MAX_ROUNDS + len(plan.steps)
+            reply = self._ask(turn, messages, specs, may_call)
+            if reply.calls and may_call:
+                messages.append(reply.as_message())
+                for call in reply.calls:
+                    result, repeated = yield from self._run(turn, desk, call, used)
+                    if result.final and not turn.blocks and not plan.steps:
+                        turn.text = result.text
+                        return
+                    if not repeated:
+                        evidence.append(result.text)
+                        if plan.tick(call.name):
+                            yield "plan", plan.as_list()
+                    messages.append(
+                        {"role": "tool", "call": call.id, "name": call.name, "content": result.text + REMINDER}
+                    )
+                continue
+
+            names = {t["name"] for t in turn.tools}
+            if not names and (topic := guard.refusal_topic(reply.text)):
+                turn.text = guard.REPLIES[topic]
+                return
+            if plan.open() and not reminded and may_call:
+                reminded = True
+                messages += [reply.as_message(), {"role": "user", "content": _still_open(plan)}]
+                continue
+            text = guard.tidy(reply.text, desk.catalog)
+            with turn.trace.span("check", "answer") as span:
+                span["problems"] = problems = self._problems(desk, message, text, "\n".join(evidence), names, rejected)
+                if problems:
+                    span["draft"] = text
+            if not problems:
+                turn.text = text
+                break
+            turn.repaired += problems
+            if rejected:
+                break
+            rejected = True
+            yield "status", "Checking the numbers"
+            messages += [reply.as_message(), {"role": "user", "content": _fix(problems)}]
+
+        if not turn.text:
+            turn.text, turn.fell_back = fallback(turn), True
+        turn.plan = plan.as_list()
+        if left := plan.open():
+            turn.text += (
+                f" I didn't get to {'this' if len(left) == 1 else 'these'}: {'; '.join(s.goal.lower() for s in left)}."
+            )
+
+    def _ask(self, turn: Turn, messages: list[dict], specs: list[dict], may_call: bool = True) -> Reply:
+        with turn.trace.span("model", self.model.name) as span:
+            reply = self.model.reply(messages, specs, may_call)
+            span |= {
+                "tokens_in": reply.tokens_in,
+                "tokens_out": reply.tokens_out,
+                "calls": [c.name for c in reply.calls],
+            }
+        return reply
+
+    def _plan(self, turn: Turn, message: str, situation: str) -> Plan | None:
+        about = {name: tool.about for name, tool in tools.TOOLS.items() if name != "decline"}
+        with turn.trace.span("model", self.model.name) as span:
+            plan, reply = make_plan(self.model, message, situation, about)
+            span |= {
+                "tokens_in": reply.tokens_in,
+                "tokens_out": reply.tokens_out,
+                "calls": [c.name for c in reply.calls],
+            }
+        return plan
+
+    def _run(self, turn: Turn, desk: Desk, call: Call, used: set[str]) -> Generator[Event, None, tuple[Result, bool]]:
+        """Runs one call. Returns the result, and whether it had been run before in this turn."""
+        key = call.name + json.dumps(call.arguments, sort_keys=True, default=str)
+        if key in used:
+            return Result("You already have this result. Answer the user now."), True
+        used.add(key)
+        if call.name in tools.TOOLS:
+            yield "status", tools.TOOLS[call.name].doing
+        with turn.trace.span("tool", call.name) as span:
+            span["arguments"] = call.arguments
+            result = tools.run(desk, call.name, call.arguments)
+            span["result"] = result.text[:500]
+        turn.tools.append({"name": call.name, "arguments": call.arguments})
+        if result.block:
+            turn.blocks.append(result.block)
+            yield "block", result.block
+        turn.sources += [s for s in result.sources if s not in turn.sources]
+        return result, False
+
     @staticmethod
-    def _problems(desk: Desk, message: str, text: str, evidence: str, used: set[str], retried: bool) -> list[str]:
+    def _problems(desk: Desk, message: str, text: str, evidence: str, used: set[str], rejected: bool) -> list[str]:
         if not text:
             return ["The answer was empty."]
-        if not retried and (advice := guard.missing_tool(message, used)):
+        if not rejected and (advice := guard.missing_tool(message, used)):
             return [advice]
         return guard.check_answer(text, evidence, used) + guard.check_homes(text, desk.catalog)
+
+
+def _still_open(plan: Plan) -> str:
+    steps = "; ".join(f"{s.goal} ({s.tool})" for s in plan.open())
+    return f"Not done yet: {steps}. Call the tools for that now, then answer everything together."
+
+
+def _fix(problems: list[str]) -> str:
+    return (
+        f"Your draft has problems. {' '.join(problems)} Call a tool if you need a fact, or rewrite the answer."
+        " Reply with the answer only."
+    )
 
 
 def fallback(turn: Turn) -> str:
@@ -153,6 +229,14 @@ def fallback(turn: Turn) -> str:
         case "comparison":
             best = next(h["home"]["address"] for h in block["homes"] if h["home"]["id"] == block["best"])
             return f"{best} comes out best on cost and time. {' '.join(block['trade_offs'])}"
+        case "together":
+            return " ".join(
+                dict.fromkeys(block["about"][i] for i in (block["homes"][0]["home"]["id"], block["fairest"]))
+            )
+        case "horizon":
+            year = block["break_even"]["slow"]
+            when = f"from year {year}" if year else f"not within {block['years']} years"
+            return f"With prices rising 2% a year, buying {block['title']} costs less than renting {when}."
         case "cost" | "home":
             title = block["title"] if block["type"] == "cost" else block["home"]["address"]
             return f"{title} costs about ${block['cost']['total']:,} a month in all."
@@ -178,6 +262,15 @@ def describe(desk: Desk, page: str) -> str:
         lines.append(f"Regular places: {spots}.")
     if profile.wishes:
         lines.append(f"Nice to have: {', '.join(profile.wishes)}.")
+    if profile.partner:
+        spots = ", ".join(
+            f"{p.name} ({p.where or 'on the map'}, {p.trips:g} trips a week)" for p in profile.partner.places
+        )
+        lines.append(
+            f"Also buying: {profile.partner.name}. Regular places: {spots or 'none given'}. Nice to have: {', '.join(profile.partner.wishes) or 'nothing given'}."
+        )
+    if sure := desk.learned.sure():
+        lines.append("Learned from the user's choices: " + "; ".join(map(learn.describe, sure)) + ".")
     if profile.monthly_limit:
         lines.append(f"Monthly limit: ${profile.monthly_limit:,}.")
     if profile.down_payment:
@@ -209,7 +302,10 @@ def follow_ups(desk: Desk, turn: Turn) -> list[str]:
                        "What if my hour is worth $50?" if places else "What if I put 10% down?", "Save the best one"],
         "ranking": ["What if I only commute twice a week?" if places else "I work at the Texas Capitol, 5 days a week",
                     "Compare the top two", "Save the first one"],
-        "cost": ["What if I put 10% down?", "What about a 15-year loan?", "What can I afford?"],
+        "together": ["Compare the top two", "Is it better to rent or buy the first one?", "Save the first one"],
+        "horizon": ["What would it cost me each month?", "What can I afford?", "What are mortgage rates now?"],
+        "learning": ["Which homes are best for me now?", "Show my saved homes", "What if I only commute twice a week?"],
+        "cost": ["Is it better to rent or buy it?", "What if I put 10% down?", "What about a 15-year loan?", "What can I afford?"],
         "affordability": ["Show me homes in that range", "What are mortgage rates now?", "What does a $450,000 home cost a month?"],
         "rates": ["What does a $450,000 home cost a month?", "What can I afford?", "Show me homes under $450,000"],
         "travel": ["Which of these is best for me?" if many else "What groceries are nearby?", "Show me similar homes",

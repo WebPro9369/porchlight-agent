@@ -91,7 +91,7 @@ _SCALE = {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6}
 _CLAIMS = [
     (re.compile(r"\b(?:I(?:'ve| have)?|has been|is now|are now)\s+(?:now )?(?:saved|bookmarked)\b", re.I), {"save_home"}),
     (re.compile(r"\bI(?:'ve| have)?\s+(?:now )?(?:added|noted|remembered|updated|removed)\b", re.I),
-     {"save_home", "add_place", "remove_place", "set_priorities"}),
+     {"save_home", "add_place", "remove_place", "set_priorities", "prefer_home"}),
 ]  # fmt: skip
 
 
@@ -125,6 +125,8 @@ def check_answer(answer: str, evidence: str, tools_used: set[str]) -> list[str]:
         problems.append(f"These numbers are not in any tool result: {', '.join(dict.fromkeys(unknown))}.")
     if steering := _STEERING.search(answer):
         problems.append(f'Do not say "{steering[0]}". Describe homes, costs, travel and places, never residents.')
+    if re.search(r"https?://|www\.|\b[\w.+-]+@[\w-]+\.\w+|\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}\b", answer):
+        problems.append("Leave out links, email addresses and phone numbers.")
     for pattern, tools in _CLAIMS:
         if (claim := pattern.search(answer)) and not tools & tools_used:
             problems.append(f'You wrote "{claim[0]}" but no tool did that.')
@@ -177,7 +179,7 @@ def refusal_topic(answer: str) -> str | None:
 _NEEDS = [
     (
         re.compile(r"\b(?:what if|(?:is|are|which|what|find|show)\b.{0,60}\bbest\b|which (?:one )?(?:should|would) (?:i|we)|worth it)", re.I),
-        {"rank_homes", "compare_homes", "monthly_cost", "affordability", "nearby", "decline"},
+        {"rank_homes", "compare_homes", "monthly_cost", "rent_or_buy", "affordability", "nearby", "decline"},
         "The user asked what is best for them. Call rank_homes with their conditions, then answer from its result.",
     ),
 ]  # fmt: skip

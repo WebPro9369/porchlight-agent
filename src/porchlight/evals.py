@@ -20,7 +20,7 @@ from .agent import Agent, Turn
 from .catalog import Catalog, Filters
 from .config import Settings
 from .geo import Maps
-from .model import Model, OllamaModel
+from .model import Model, connect
 from .store import Profile
 from .tools import Desk
 
@@ -41,7 +41,7 @@ def check(expect: dict, turn: Turn) -> list[str]:
     if limits := expect.get("shown"):
         filters = Filters(**{k: tuple(v) if isinstance(v, list) else v for k, v in limits.items()})
         homes = [h.get("home", h) for b in turn.blocks if b["type"] in ("homes", "ranking") for h in b["homes"]]
-        catalog = Catalog.bundled()
+        catalog = Catalog.load()
         wrong = [h["id"] for h in homes if not filters.matches(catalog.find(h["id"]))]
         if not homes or wrong:
             problems.append(f"homes outside {limits}: {wrong}" if homes else "no homes shown")
@@ -61,7 +61,7 @@ def _same(got: object, wanted: object) -> bool:
 
 
 def run_case(agent: Agent, case: dict) -> dict:
-    desk = Desk(Catalog.bundled(), Maps(), Profile(**case.get("profile", {})), list(case.get("saved", [])))
+    desk = Desk(Catalog.load(), Maps(), Profile(**case.get("profile", {})), list(case.get("saved", [])))
     desk.page_home = case.get("page_home")
     page = f"The user has this listing open: {desk.catalog.find(desk.page_home).line()}." if desk.page_home else ""
     history, turns, problems = [], [], []
@@ -79,7 +79,7 @@ def run_case(agent: Agent, case: dict) -> dict:
 
 def run_all(settings: Settings, cases_file: Path, only: set[str], out: Path, model: Model | None = None) -> bool:
     cases = [c for c in json.loads(cases_file.read_text()) if not only or c["id"] in only]
-    agent = Agent(model or OllamaModel(settings.model, settings.ollama_url))
+    agent = Agent(model or connect(settings.provider, settings.model, settings.model_url))
     results = []
     for case in cases:
         result = run_case(agent, case)

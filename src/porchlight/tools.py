@@ -12,12 +12,14 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
 
-from . import decide, guard, money
+from . import decide, guard, horizon, money, robust, together
 from .catalog import FEATURES, KINDS, SORTS, Catalog, Filters, Home, load_json
 from .geo import MAP_SOURCE, NEARBY_KINDS, Maps, Spot, crow_miles, estimate
-from .store import MAX_PLACES, PlaceEntry, Profile
+from .learn import HOUR, SPACE, Choice, Learned, describe, learn
+from .store import MAX_PLACES, Partner, PlaceEntry, Profile
 
 SHOWN = 6  # homes in one block
+WORTH_COUNTING = 40  # dollars a month: a learned feature joins the wishes when it is worth at least this
 
 
 @dataclass
@@ -30,6 +32,10 @@ class Result:
 
 class ToolError(Exception):
     """A problem to put to the model in plain words."""
+
+
+def _places(entries: list[PlaceEntry]) -> tuple[decide.Place, ...]:
+    return tuple(decide.Place(x.name, x.lat, x.lon, x.trips) for x in entries)
 
 
 @dataclass
@@ -45,6 +51,11 @@ class Desk:
     page_home: str | None = None
     said: str | None = None  # the user's own words in this chat; None skips the checks that need them
     message: str = ""  # the message being answered
+    choices: list[Choice] = field(default_factory=list)
+
+    @property
+    def learned(self) -> Learned:
+        return learn(self.choices)
 
     def home(self, text: str) -> Home:
         """The home someone means: an id, an address, a position in the last list, or the open page."""
@@ -89,13 +100,27 @@ class Desk:
         return Spot(home.address, home.lat, home.lon)
 
     def priorities(self) -> decide.Priorities:
+        """What the user said comes first, then what their choices show, then the defaults."""
         p = self.profile
+        shown = {e.name: e for e in self.learned.sure()}
+        hour = p.hour_value
+        if hour is None:
+            hour = round(shown[HOUR].value) if HOUR in shown else decide.DEFAULT_HOUR
+        features = {name: e for name, e in shown.items() if name in FEATURES}
+        wishes = [*p.wishes, *(n for n, e in features.items() if n not in p.wishes and e.low >= WORTH_COUNTING)]
         return decide.Priorities(
-            places=tuple(decide.Place(x.name, x.lat, x.lon, x.trips) for x in p.places),
-            hour_value=p.hour_value,
-            wishes=tuple(p.wishes),
+            places=_places(p.places),
+            hour_value=hour,
+            wishes=tuple(wishes),
+            wish_values=tuple((n, features[n].value) for n in wishes if n in features),
+            space_value=shown[SPACE].value if SPACE in shown else 0.0,
             monthly_limit=p.monthly_limit,
         )
+
+    def partner_priorities(self) -> decide.Priorities:
+        p = self.profile.partner
+        hour = decide.DEFAULT_HOUR if p.hour_value is None else p.hour_value
+        return decide.Priorities(_places(p.places), hour, tuple(p.wishes), monthly_limit=self.profile.monthly_limit)
 
     def assumptions(self, **changes) -> money.Assumptions:
         base = {"down_payment": self.profile.down_payment}
@@ -341,6 +366,9 @@ def rank_homes(desk: Desk, args: RankHomes) -> Result:
             pool, label, desk.filters = desk.catalog.search(filters), filters.describe(), filters
     if not pool:
         raise ToolError(f"No homes match: {label}. Loosen a condition.")
+    changing = any(v is not None for v in (args.hour_value, args.down_payment, args.rate, args.trips))
+    if desk.profile.partner and not changing:
+        return _rank_for_two(desk, pool, label, notes)
     ranking = build_ranking(desk, pool, args.hour_value, args.down_payment, args.rate, args.trips)
     top = ranking["scored"]
     desk.shown = [s.home.id for s in top]
@@ -361,11 +389,121 @@ def rank_homes(desk: Desk, args: RankHomes) -> Result:
         text += "\nCompared with number 1: " + " ".join(ranking["block"]["trade_offs"][:3])
     if tip := ranking["block"]["tipping_point"]:
         text += f"\nNumber 2 becomes best if an hour is worth {'more' if tip['direction'] == 'above' else 'less'} than ${tip['hour_value']}."
+    if verdict := ranking["block"]["verdict"]:
+        text += "\n" + verdict
+    if learned := ranking["block"]["settings"]["learned"]:
+        text += "\nFrom the user's own choices: " + "; ".join(learned) + "."
     if ranking["block"]["changes"]:
         text += "\n" + ranking["block"]["changes"]
     if not desk.profile.places:
         notes.append("No regular places saved, so travel is not counted. Ask where the user goes most weeks.")
     return Result("\n".join([text, *notes]), ranking["block"], [_rate_source()] if top[0].home.deal == "sale" else [])
+
+
+def _learned_hour(desk: Desk) -> bool:
+    return any(e.name == HOUR for e in desk.learned.sure())
+
+
+def _rank_for_two(desk: Desk, pool: list[Home], label: str, notes: list[str]) -> Result:
+    names = ("You", desk.profile.partner.name)
+    wants = (desk.priorities(), desk.partner_priorities())
+    rows = together.rank_together(pool, wants, desk.assumptions(), Maps(live=False) if desk.maps.live else desk.maps)
+    fair = together.fairest(rows)
+    top = rows[: SHOWN - 1] if fair in rows[: SHOWN - 1] else [*rows[: SHOWN - 2], fair]
+    desk.shown = [r.home.id for r in top]
+    lines = [
+        f"{i}. {r.home.id} {r.home.address}, {r.home.area}, {r.home.price_text}: ${r.monthly:,} a month;"
+        f" travel a month {r.hours[0]:g} hours for the user, {r.hours[1]:g} for {names[1]}"
+        for i, r in enumerate(top, 1)
+    ]
+    about = {r.home.id: together.explain(r, ("the user", names[1])) for r in top}
+    text = f"Ranked {len(pool)} homes ({label}) for two people. Lowest combined cost first:\n" + "\n".join(lines)
+    text += f"\nLowest combined cost: {about[top[0].home.id]}\nFairest: {about[fair.home.id]}"
+    block = {
+        "type": "together",
+        "considered": len(pool),
+        "names": list(names),
+        "homes": [r.as_dict() for r in top],
+        "fairest": fair.home.id,
+        "about": {r.home.id: together.explain(r, ("you", names[1])) for r in top},
+        "notes": desk.assumptions().notes(top[0].home.deal),
+    }  # fmt: skip
+    return Result("\n".join([text, *notes]), block, [_rate_source()] if top[0].home.deal == "sale" else [])
+
+
+class PreferHome(Args):
+    chosen: str = Field(description="id of the home the user prefers")
+    over: str = Field(description="id of the home they like less")
+
+
+def prefer_home(desk: Desk, args: PreferHome) -> Result:
+    chosen, over = desk.home(args.chosen), desk.home(args.over)
+    choice = make_choice(desk, chosen, over)
+    desk.choices.append(choice)
+    found = desk.learned
+    sure = [describe(e) for e in found.sure()]
+    text = f"Noted: {chosen.address} over {over.address}. {found.choices} choices so far. "
+    text += (
+        f"What they show: {'; '.join(sure)}. Rankings now use this." if sure else "Too few to be sure of anything yet."
+    )
+    return Result(text, {"type": "learning", **learning(desk)})
+
+
+def make_choice(desk: Desk, chosen: Home, over: Home) -> Choice:
+    if chosen.id == over.id:
+        raise ToolError("A choice needs two different homes.")
+    if chosen.deal != over.deal:
+        raise ToolError("Those are one home for sale and one for rent, which can't be compared this way.")
+    a, b = (decide.score(h, desk.priorities(), desk.assumptions(), desk.maps) for h in (chosen, over))
+    return Choice.between(a, b)
+
+
+def learning(desk: Desk) -> dict:
+    found = desk.learned
+    return {**found.as_dict(), "says": [describe(e) for e in found.sure()]}
+
+
+class RentOrBuy(Args):
+    home: str | None = Field(None, description="home id; leave out when a price is given")
+    price: Whole = Field(None, description="price in dollars, when there is no specific home")
+    rent: Whole = Field(None, description="monthly rent to compare with, if the user gave one")
+
+
+def rent_or_buy(desk: Desk, args: RentOrBuy) -> Result:
+    if not args.home and not args.price and desk.page_home:
+        args.home = desk.page_home
+    home = desk.home(args.home) if args.home else None
+    if home and home.deal == "rent":
+        raise ToolError("That home is for rent. Ask which home for sale, or what price, to compare it with.")
+    if home is None and not args.price:
+        raise ToolError("Ask which home or what price to compare with renting.")
+    price, assumed = home.price if home else args.price, desk.assumptions()
+    rent, basis = args.rent, "the rent you gave"
+    if not rent:
+        rent, basis = _typical_rent(desk, home)
+    upkeep = assumed.upkeep_shared if home and home.kind == "condo" else assumed.upkeep_house
+    found = horizon.compare(price, home.hoa if home else 0, upkeep, rent, assumed)
+    title = home.address if home else f"A ${price:,} home"
+    when = {k: f"from year {y}" if y else f"not within {horizon.YEARS} years" for k, y in found.break_even.items()}
+    growth = {k: f"{v:.0%}" for k, v in horizon.PRICE_GROWTH.items()}
+    text = f"{title} at ${price:,} against renting at ${rent:,} a month ({basis}). Buying costs less in total: "
+    text += "; ".join(f"with {growth[k]} yearly price growth, {when[k]}" for k in when)
+    text += ". Examples, not forecasts. It assumes the home is sold at the end."
+    block = {"type": "horizon", "title": title, "price": price, "rent_month": rent, "rent_basis": basis, **found.as_dict(),
+             "notes": [*horizon.notes(), *assumed.notes()]}  # fmt: skip
+    return Result(text, block, [_rate_source()])
+
+
+def _typical_rent(desk: Desk, home: Home | None) -> tuple[int, str]:
+    rentals = [h for h in desk.catalog.homes if h.deal == "rent"]
+    if home:
+        beds = min({h.beds for h in rentals}, key=lambda n: abs(n - home.beds))
+        rentals = [h for h in rentals if h.beds == beds]
+        basis = f"the middle rent of {beds}-bed rentals here"
+    else:
+        basis = "the middle rent of rentals here"
+    rents = sorted(h.price for h in rentals)
+    return rents[len(rents) // 2], basis
 
 
 def build_ranking(desk: Desk, pool: list[Home], hour_value=None, down_payment=None, rate=None, trips=None) -> dict:
@@ -389,8 +527,12 @@ def build_ranking(desk: Desk, pool: list[Home], hour_value=None, down_payment=No
             if before[0].home.id == top[0].home.id
             else f"With this change {top[0].home.address} overtakes {before[0].home.address}."
         )
+    tested = robust.stress(top, want, assumed) if len(top) > 1 else None
+    said = base.hour_value if desk.profile.hour_value is not None else None
     block = {
         "type": "ranking",
+        "robustness": tested.as_dict() if tested else None,
+        "verdict": robust.verdict(top, tested) if tested else "",
         "considered": len(pool),
         "homes": [s.as_dict() for s in top],
         "moved": moved,
@@ -399,6 +541,12 @@ def build_ranking(desk: Desk, pool: list[Home], hour_value=None, down_payment=No
         "tipping_point": decide.tipping_point(top[0], top[1]) if len(top) > 1 else None,
         "settings": {
             "hour_value": want.hour_value,
+            "hour_from": "you"
+            if said is not None or hour_value is not None
+            else "choices"
+            if _learned_hour(desk)
+            else "default",
+            "learned": [describe(e) for e in desk.learned.sure()],
             "wishes": list(want.wishes),
             "monthly_limit": want.monthly_limit,
             "places": [{"name": p.name, "trips": p.trips} for p in want.places],
@@ -629,6 +777,8 @@ class AddPlace(Args):
     name: str = Field(description="short name, such as Work or Gym")
     where: str = Field(description="the landmark, area or address")
     trips: Number = Field(None, description="round trips a week; 5 for a full-time job")
+    who: Literal["user", "partner"] = Field("user", description="partner when it is the other person's place")
+    partner_name: str | None = Field(None, description="the partner's name, if given")
 
 
 def add_place(desk: Desk, args: AddPlace) -> Result:
@@ -637,15 +787,27 @@ def add_place(desk: Desk, args: AddPlace) -> Result:
     entry = PlaceEntry(
         name=args.name.strip()[:60] or spot.name, where=spot.name, lat=spot.lat, lon=spot.lon, trips=trips
     )
-    others = [p for p in desk.profile.places if p.name.lower() != entry.name.lower()]
+    owner = _owner(desk, args.who, args.partner_name)
+    others = [p for p in owner.places if p.name.lower() != entry.name.lower()]
     if len(others) >= MAX_PLACES:
         raise ToolError(
             f"There are already {MAX_PLACES} places: {', '.join(p.name for p in others)}. Ask which to remove."
         )
-    desk.profile.places = [*others, entry]
-    return Result(
-        f"Added {entry.name} at {spot.name}, {trips:g} round trips a week. Rankings now count it.", _profile_block(desk)
-    )
+    owner.places = [*others, entry]
+    whose = f" for {owner.name}" if isinstance(owner, Partner) else ""
+    text = f"Added {entry.name} at {spot.name}{whose}, {trips:g} round trips a week. Rankings now count it."
+    return Result(text, _profile_block(desk))
+
+
+def _owner(desk: Desk, who: str, name: str | None) -> Profile | Partner:
+    """Whose priorities to change. The partner is added when first mentioned."""
+    if who == "user":
+        return desk.profile
+    if desk.profile.partner is None:
+        desk.profile.partner = Partner()
+    if name:
+        desk.profile.partner.name = name.strip()[:40] or desk.profile.partner.name
+    return desk.profile.partner
 
 
 class RemovePlace(Args):
@@ -665,17 +827,23 @@ class SetPriorities(Args):
     wishes: Features | None = Field(None, description=f"nice to have, not required; any of: {', '.join(FEATURES)}")
     monthly_limit: Whole = Field(None, description="most the user wants to spend a month, all in")
     down_payment: Whole = Field(None, description="planned down payment in dollars")
+    who: Literal["user", "partner"] = Field("user", description="partner when these are the other person's")
+    partner_name: str | None = Field(None, description="the partner's name, if given")
 
 
 def set_priorities(desk: Desk, args: SetPriorities) -> Result:
-    changes = {k: v for k, v in args.model_dump().items() if v is not None}
+    changes = {k: v for k, v in args.model_dump(exclude={"who", "partner_name"}).items() if v is not None}
     unknown = []
     if wishes := changes.get("wishes"):
         unknown = [w for w in wishes if w not in FEATURES]
         changes["wishes"] = [w for w in dict.fromkeys(wishes) if w in FEATURES]
     if not any(v or v == 0 for v in changes.values()):
         raise ToolError("Nothing to change. " + (f"Not recorded in listings: {', '.join(unknown)}." if unknown else ""))
+    own = {k: changes.pop(k) for k in ("hour_value", "wishes") if k in changes} if args.who == "partner" else {}
+    for key, value in own.items():
+        setattr(_owner(desk, "partner", args.partner_name), key, value)
     desk.profile = Profile(**(desk.profile.model_dump() | changes))
+    changes |= own
     text = "Updated: " + "; ".join(f"{k.replace('_', ' ')} {', '.join(v) if isinstance(v, list) else f'{v:,g}' if v < 1000 else f'${v:,}'}"
                                    for k, v in changes.items())  # fmt: skip
     return Result(text + ". Rankings now use this.", _profile_block(desk))
@@ -729,7 +897,9 @@ TOOLS = {
     "show_home": Tool(show_home, OneHome, "Everything about one home, with its full monthly cost.", "Opening the home"),
     "similar_homes": Tool(similar_homes, OneHome, "Homes most like a given one.", "Looking for similar homes"),
     "compare_homes": Tool(compare_homes, CompareHomes, "Compare two to four specific homes side by side.", "Comparing homes"),
-    "rank_homes": Tool(rank_homes, RankHomes, "Rank homes from best to worst for this user, by full monthly cost and travel time. Use it for best, which should I pick, trade-offs, worth it, and what-if questions.", "Weighing cost against time"),
+    "rank_homes": Tool(rank_homes, RankHomes, "Rank homes from best to worst for this user, or for a couple when a partner is known, by full monthly cost and travel time. Use it for best, which should I pick, trade-offs, worth it, and what-if questions.", "Weighing cost against time"),
+    "prefer_home": Tool(prefer_home, PreferHome, "Record that the user likes one home more than another, to learn what they value.", "Learning from your choice"),
+    "rent_or_buy": Tool(rent_or_buy, RentOrBuy, "Compare the total cost of buying a home with renting, year by year.", "Comparing buying with renting"),
     "monthly_cost": Tool(monthly_cost, MonthlyCost, "Monthly cost or mortgage payment of a home or a price.", "Working out the monthly cost"),
     "affordability": Tool(affordability, Affordability, "How much home someone can afford, from income, debts and savings.", "Working out what fits"),
     "mortgage_rates": Tool(mortgage_rates, NoArgs, "Current average mortgage rates.", "Checking rates"),

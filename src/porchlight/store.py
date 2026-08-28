@@ -14,6 +14,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .learn import Choice
+
 SCHEMA = """
 create table if not exists visitors (
   id integer primary key, key_hash text unique not null, profile text not null default '{}', created text not null
@@ -30,6 +32,11 @@ create table if not exists saved (
   visitor integer not null references visitors(id) on delete cascade, home text not null, created text not null,
   primary key (visitor, home)
 );
+create table if not exists choices (
+  id integer primary key, visitor integer not null references visitors(id) on delete cascade,
+  choice text not null, created text not null
+);
+create index if not exists choices_by_visitor on choices(visitor, id);
 create index if not exists messages_by_chat on messages(chat, id);
 create index if not exists chats_by_visitor on chats(visitor, updated);
 """
@@ -46,6 +53,16 @@ class PlaceEntry(BaseModel):
     trips: float = Field(default=5, ge=0, le=21)
 
 
+class Partner(BaseModel):
+    """The other person in a household. Money is shared; these are their own."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(default="Your partner", min_length=1, max_length=40)
+    places: list[PlaceEntry] = Field(default_factory=list, max_length=MAX_PLACES)
+    hour_value: float | None = Field(default=None, ge=0, le=300)
+    wishes: list[str] = Field(default_factory=list, max_length=10)
+
+
 class Profile(BaseModel):
     """What the visitor told us. All of it is optional."""
 
@@ -56,8 +73,9 @@ class Profile(BaseModel):
     savings: int | None = Field(default=None, ge=0, le=100_000_000)
     down_payment: int | None = Field(default=None, ge=0, le=100_000_000)
     monthly_limit: int | None = Field(default=None, ge=0, le=1_000_000)
-    hour_value: float = Field(default=20, ge=0, le=300)
+    hour_value: float | None = Field(default=None, ge=0, le=300)  # None: use what was learned, or the default
     wishes: list[str] = Field(default_factory=list, max_length=10)
+    partner: Partner | None = None
 
 
 def _now() -> str:
@@ -100,6 +118,22 @@ class Store:
 
     def set_profile(self, visitor: int, profile: Profile) -> None:
         self._run("update visitors set profile = ? where id = ?", profile.model_dump_json(), visitor)
+
+    # Choices between homes, which the agent learns from
+    def choices(self, visitor: int) -> list[Choice]:
+        rows = self._run("select choice from choices where visitor = ? order by id", visitor)
+        return [Choice(**json.loads(row["choice"])) for row in rows]
+
+    def add_choice(self, visitor: int, choice: Choice) -> None:
+        self._run(
+            "insert into choices (visitor, choice, created) values (?, ?, ?)",
+            visitor,
+            json.dumps(choice.as_dict()),
+            _now(),
+        )
+
+    def clear_choices(self, visitor: int) -> None:
+        self._run("delete from choices where visitor = ?", visitor)
 
     # Chats
     def new_chat(self, visitor: int, title: str) -> str:

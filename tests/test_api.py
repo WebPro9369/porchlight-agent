@@ -95,7 +95,7 @@ def test_rank_without_the_model(client, me):
     homes = [h["id"] for h in client.get("/v1/homes?limit=10").json()["homes"]]
     block = client.post("/v1/rank", json={"homes": homes, "hour_value": 100}, headers=me).json()
     assert block["type"] == "ranking" and block["settings"]["hour_value"] == 100 and block["moved"]
-    assert client.get("/v1/profile", headers=me).json()["hour_value"] == 20
+    assert client.get("/v1/profile", headers=me).json()["hour_value"] is None
 
 
 def test_home_details(client, me):
@@ -118,3 +118,33 @@ def test_forget_me_removes_everything(client, me):
     client.post("/v1/chats", headers=me)
     assert client.delete("/v1/visitors/me", headers=me).status_code == 204
     assert client.get("/v1/chats", headers=me).status_code == 401
+
+
+def test_choices_teach_and_can_be_forgotten(client, me):
+    place = {"name": "Work", "where": "UT", "lat": 30.285, "lon": -97.734, "trips": 5}
+    client.put("/v1/profile", json={"places": [place]}, headers=me)
+    for _ in range(8):
+        a, b = client.get("/v1/learning/question", headers=me).json()["homes"]
+        near, far = sorted((a, b), key=lambda s: s["hours"])
+        body = {"chosen": near["home"]["id"], "over": far["home"]["id"]}
+        learned = client.post("/v1/choices", json=body, headers=me).json()
+    assert learned["choices"] == 8 and any("hour" in s for s in learned["says"])
+    homes = [h["id"] for h in client.get("/v1/homes?limit=5").json()["homes"]]
+    settings = client.post("/v1/rank", json={"homes": homes}, headers=me).json()["settings"]
+    assert settings["hour_from"] == "choices" and settings["hour_value"] > 20
+    client.delete("/v1/choices", headers=me)
+    assert client.get("/v1/learning", headers=me).json()["choices"] == 0
+
+
+def test_a_choice_needs_two_comparable_homes(client, me):
+    assert client.post("/v1/choices", json={"chosen": "PL-101", "over": "PL-101"}, headers=me).status_code == 422
+
+
+def test_trace_is_private_to_its_visitor(client, me, model):
+    model.replies = [call("mortgage_rates"), "The 30-year average is 7.21%."]
+    chat = client.post("/v1/chats", headers=me).json()["id"]
+    answer = send(client, me, chat, "rates?")[-1][1]
+    url = f"/v1/chats/{chat}/messages/{answer['id']}/trace"
+    trace = client.get(url, headers=me).json()
+    assert trace["tool_calls"] == 1 and trace["spans"]
+    assert client.get(url, headers=sign_in(client)).status_code == 404

@@ -14,15 +14,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import decide, tools
+from . import decide, learn, tools
 from .agent import Agent, Turn
 from .catalog import FEATURES, KINDS, SORTS, Catalog, Filters
 from .config import Settings
 from .geo import NEARBY_KINDS, Maps
-from .model import Model, ModelUnavailable, OllamaModel
+from .model import Model, ModelUnavailable, connect
 from .store import Profile, Store
 
 log = logging.getLogger(__name__)
+
+QUESTION_POOL = 40  # homes that questions are drawn from: the likeliest ones, not every listing
 
 
 class PageFilters(BaseModel):
@@ -51,6 +53,13 @@ class NewMessage(BaseModel):
     page: Page = Page()
 
 
+class NewChoice(BaseModel):
+    """The visitor would rather have one home than another."""
+
+    chosen: str = Field(max_length=20)
+    over: str = Field(max_length=20)
+
+
 class RankRequest(BaseModel):
     """Rerank homes with other settings, without the model. Nothing is saved."""
 
@@ -64,9 +73,9 @@ class RankRequest(BaseModel):
 
 def create_app(settings: Settings | None = None, model: Model | None = None, store: Store | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
-    catalog, maps = Catalog.bundled(), Maps(live=settings.live_maps)
+    catalog, maps = Catalog.load(settings.listings), Maps(live=settings.live_maps)
     store = store or Store(settings.database)
-    agent = Agent(model or OllamaModel(settings.model, settings.ollama_url))
+    agent = Agent(model or connect(settings.provider, settings.model, settings.model_url))
     busy: set[str] = set()
     busy_lock = threading.Lock()
 
@@ -108,17 +117,24 @@ def create_app(settings: Settings | None = None, model: Model | None = None, sto
         return tools.Desk(
             catalog=catalog, maps=maps, profile=store.profile(who), saved=store.saved(who),
             shown=list(state.get("shown", [])), filters=filters, page_home=open_home.id if open_home else None,
+            choices=store.choices(who),
         )  # fmt: skip
 
     @app.get("/v1/health")
     def health() -> dict:
-        return {"ok": True, "model": settings.model, "homes": len(catalog.homes), "live_maps": maps.live}
+        return {
+            "ok": True,
+            "provider": settings.provider,
+            "model": settings.model,
+            "homes": len(catalog.homes),
+            "live_maps": maps.live,
+        }
 
     @app.get("/v1/options")
     def options() -> dict:
         """The words filters accept, so clients don't hard-code them."""
         return {
-            "areas": [{"name": a.name, "lat": a.lat, "lon": a.lon} for a in maps.areas],
+            "areas": [{"name": a.name, "lat": a.lat, "lon": a.lon} for a in maps.areas if a.name in catalog.area_names],
             "features": FEATURES, "kinds": KINDS, "sorts": SORTS, "nearby": NEARBY_KINDS,
         }  # fmt: skip
 
@@ -189,6 +205,38 @@ def create_app(settings: Settings | None = None, model: Model | None = None, sto
             desk_for(who), pool, request.hour_value, request.down_payment, request.rate, request.trips
         )["block"]  # fmt: skip
 
+    # Learning from choices
+    @app.get("/v1/learning")
+    def get_learning(who: Visitor) -> dict:
+        """What the visitor's choices show, with how sure it is."""
+        return tools.learning(desk_for(who))
+
+    @app.get("/v1/learning/question")
+    def next_question(who: Visitor, deal: Literal["sale", "rent"] = "sale", price_max: int | None = None) -> dict:
+        """The two homes whose comparison would teach the most."""
+        desk = desk_for(who)
+        pool = catalog.search(Filters(deal=deal, price_max=price_max))
+        near = decide.rank(pool, desk.priorities(), desk.assumptions(), Maps())[:QUESTION_POOL]
+        pair = learn.next_question(near, desk.choices)
+        if pair is None:
+            raise HTTPException(404, "No more pairs to ask about.")
+        return {"homes": [s.as_dict() for s in pair]}
+
+    @app.post("/v1/choices", status_code=201)
+    def choose(choice: NewChoice, who: Visitor) -> dict:
+        desk = desk_for(who)
+        try:
+            made = tools.make_choice(desk, a_home(choice.chosen), a_home(choice.over))
+        except tools.ToolError as error:
+            raise HTTPException(422, str(error)) from error
+        store.add_choice(who, made)
+        desk.choices.append(made)
+        return tools.learning(desk)
+
+    @app.delete("/v1/choices", status_code=204)
+    def forget_choices(who: Visitor) -> None:
+        store.clear_choices(who)
+
     @app.get("/v1/saved")
     def saved(who: Visitor) -> dict:
         return {"homes": [h.as_dict() for h in map(catalog.find, store.saved(who)) if h]}
@@ -220,9 +268,17 @@ def create_app(settings: Settings | None = None, model: Model | None = None, sto
     def delete_chat(chat: OwnChat, who: Visitor) -> None:
         store.delete_chat(who, chat["id"])
 
+    @app.get("/v1/chats/{chat_id}/messages/{message_id}/trace")
+    def trace(message_id: int, chat: OwnChat) -> dict:
+        """How an answer was made: model calls, tools, checks and timing."""
+        found = next((m for m in store.messages(chat["id"]) if m["id"] == message_id), None)
+        if found is None or "trace" not in found["extra"]:
+            raise HTTPException(404, "No trace for that message.")
+        return found["extra"]["trace"]
+
     @app.post("/v1/chats/{chat_id}/messages")
     def send(message: NewMessage, chat: OwnChat, who: Visitor) -> Response:
-        """Send a message. The reply is a stream of server-sent events: status, block, answer, error."""
+        """Send a message. The reply is a stream of server-sent events: status, plan, block, answer, error."""
         chat_id, text = chat["id"], message.text.strip()
         if not text:
             raise HTTPException(422, "The message is empty.")
@@ -232,7 +288,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None, sto
             busy.add(chat_id)
         try:
             desk = desk_for(who, chat["state"], message.page)
-            before = desk.profile.model_copy(deep=True), list(desk.saved)
+            before = desk.profile.model_copy(deep=True), list(desk.saved), len(desk.choices)
             history = _history(store.messages(chat_id))
             store.add_message(chat_id, "user", text)
             if not history:
@@ -243,12 +299,15 @@ def create_app(settings: Settings | None = None, model: Model | None = None, sto
 
         def finish(turn: Turn) -> dict:
             extra = {"blocks": turn.blocks, "sources": turn.sources, "follow_ups": turn.follow_ups,
-                     "tools": turn.tools, "repaired": turn.repaired}  # fmt: skip
+                     "plan": turn.plan, "tools": turn.tools, "repaired": turn.repaired,
+                     "trace": {**turn.trace.summary(), "spans": turn.trace.spans}}  # fmt: skip
             number = store.add_message(chat_id, "assistant", turn.text, extra)
             state = {"shown": desk.shown, "filters": desk.filters.as_dict() if desk.filters else None}
             store.set_state(chat_id, state)
             if desk.profile != before[0]:
                 store.set_profile(who, desk.profile)
+            for choice in desk.choices[before[2] :]:
+                store.add_choice(who, choice)
             for home_id in set(desk.saved) ^ set(before[1]):
                 store.set_saved(who, home_id, home_id in desk.saved)
             return {"id": number, "text": turn.text, **_public(extra)}
@@ -258,6 +317,8 @@ def create_app(settings: Settings | None = None, model: Model | None = None, sto
                 for kind, value in agent.turn(desk, text, history, _page_text(desk, message.page)):
                     if kind == "status":
                         yield _event("status", {"text": value})
+                    elif kind == "plan":
+                        yield _event("plan", {"steps": value})
                     elif kind == "block":
                         yield _event("block", value)
                     else:
@@ -281,7 +342,7 @@ def _event(name: str, data: dict) -> str:
 
 
 def _public(extra: dict) -> dict:
-    return {key: extra.get(key, []) for key in ("blocks", "sources", "follow_ups")}
+    return {key: extra.get(key, []) for key in ("blocks", "sources", "follow_ups", "plan")}
 
 
 def _title(text: str) -> str:

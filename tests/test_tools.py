@@ -131,3 +131,42 @@ def test_stated_finances_are_used(desk, said):
 )
 def test_types_the_user_named_are_kept(message, kinds):
     assert set(tools.named_kinds(message)) == kinds
+
+
+def test_what_the_user_says_beats_what_they_show(commuter):
+    homes = [h.id for h in commuter.catalog.homes if h.deal == "sale"]
+    for a, b in zip(homes[::2], homes[1:40:2], strict=False):
+        first, second = (commuter.catalog.find(i) for i in (a, b))
+        near, far = sorted((first, second), key=lambda h: abs(h.lat - 30.27469) + abs(h.lon + 97.74052))
+        tools.run(commuter, "prefer_home", {"chosen": near.id, "over": far.id})
+    learned = commuter.priorities().hour_value
+    assert learned > 20
+    commuter.profile.hour_value = 12
+    assert commuter.priorities().hour_value == 12
+
+
+def test_partner_makes_the_ranking_for_two(commuter):
+    tools.run(
+        commuter,
+        "add_place",
+        {"name": "Office", "where": "Dell Technologies, Round Rock", "who": "partner", "partner_name": "Sam"},
+    )
+    tools.run(commuter, "set_priorities", {"wishes": ["yard"], "who": "partner"})
+    assert commuter.profile.partner.wishes == ["yard"] and commuter.profile.wishes == []
+    block = tools.run(commuter, "rank_homes", {"beds_min": 3}).block
+    assert block["type"] == "together" and block["names"] == ["You", "Sam"]
+    assert block["fairest"] in [h["home"]["id"] for h in block["homes"]]
+
+
+def test_ranking_says_how_solid_it_is(commuter):
+    block = tools.run(commuter, "rank_homes", {"beds_min": 3}).block
+    assert "of 100 tests" in block["verdict"] and sum(block["robustness"]["wins"].values()) == pytest.approx(
+        1, abs=0.01
+    )
+
+
+def test_rent_or_buy(desk):
+    block = tools.run(desk, "rent_or_buy", {"home": "PL-101"}).block
+    assert block["rent_basis"].startswith("the middle rent") and len(block["rent"]) == block["years"]
+    rental = next(h.id for h in desk.catalog.homes if h.deal == "rent")
+    assert "for rent" in tools.run(desk, "rent_or_buy", {"home": rental}).text

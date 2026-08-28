@@ -12,11 +12,13 @@ CAPITOL = PlaceEntry(name="Work", where="Texas Capitol", lat=30.27469, lon=-97.7
 class ScriptedModel:
     """Plays back replies and keeps what it was sent."""
 
+    name = "scripted"
+
     def __init__(self, *replies):
         self.replies = list(replies)
         self.seen = []
 
-    def reply(self, messages, tools):
+    def reply(self, messages, tools, may_call=True):
         self.seen.append([dict(m) for m in messages])
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
@@ -30,7 +32,7 @@ def call(name, /, **arguments):
 
 @pytest.fixture(scope="session")
 def catalog():
-    return Catalog.bundled()
+    return Catalog.load()
 
 
 @pytest.fixture(scope="session")

@@ -1,6 +1,7 @@
-"""porchlight serve | chat | eval"""
+"""porchlight serve | chat | import | eval"""
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -14,6 +15,9 @@ def main() -> None:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8100)
     commands.add_parser("chat", help="talk to the agent in the terminal")
+    importer = commands.add_parser("import", help="turn a RESO listings file (CSV or JSON) into homes for the agent")
+    importer.add_argument("file", type=Path)
+    importer.add_argument("--out", type=Path, default=Path("var/listings.json"))
     evals = commands.add_parser("eval", help="run conversations against the real model and score them")
     evals.add_argument("--cases", default="evals/cases.json")
     evals.add_argument("--only", nargs="*", default=[], help="ids of the cases to run")
@@ -29,6 +33,8 @@ def main() -> None:
         uvicorn.run(create_app(settings), host=args.host, port=args.port)
     elif args.command == "chat":
         chat(settings)
+    elif args.command == "import":
+        sys.exit(import_file(args.file, args.out))
     else:
         from .evals import run_all
 
@@ -39,12 +45,12 @@ def chat(settings: Settings) -> None:
     from .agent import Agent
     from .catalog import Catalog
     from .geo import Maps
-    from .model import ModelUnavailable, OllamaModel
+    from .model import ModelUnavailable, connect
     from .store import Profile
     from .tools import Desk
 
-    agent = Agent(OllamaModel(settings.model, settings.ollama_url))
-    desk = Desk(Catalog.bundled(), Maps(settings.live_maps), Profile(), [])
+    agent = Agent(connect(settings.provider, settings.model, settings.model_url))
+    desk = Desk(Catalog.load(settings.listings), Maps(settings.live_maps), Profile(), [])
     history: list[dict] = []
     print("Ask about homes around Austin. An empty line ends the chat.")
     while text := input("\n> ").strip():
@@ -52,8 +58,27 @@ def chat(settings: Settings) -> None:
             for kind, value in agent.turn(desk, text, history):
                 if kind == "status":
                     print(f"  {value}...")
+                elif kind == "plan":
+                    print("\n".join(f"  [{'x' if step['done'] else ' '}] {step['goal']}" for step in value))
                 elif kind == "done":
                     print(f"\n{value.text}")
                     history += [{"role": "user", "content": text}, {"role": "assistant", "content": value.text}]
         except ModelUnavailable as error:
             print(f"The model isn't reachable: {error}")
+
+
+def import_file(source: Path, out: Path) -> int:
+    from .importer import import_listings
+
+    report = import_listings(source)
+    print(f"{len(report.homes)} homes ready, {len(report.skipped)} left out")
+    for key, reason in report.skipped:
+        print(f"  {key}: {reason}")
+    for key, sentences in report.screened:
+        print(f"  {key}: removed text that addressed an assistant: {' | '.join(sentences)}")
+    if not report.homes:
+        return 1
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps([home.stored() for home in report.homes], indent=0) + "\n")
+    print(f"Saved to {out}. Use it with PORCHLIGHT_LISTINGS={out}")
+    return 0

@@ -68,6 +68,7 @@ RULES = [
     ("safety", r"\bsafe(?:ty)?\b.{0,30}\b(?:area|neighbou?rhood|part|street|place|zip|at night|to live|to walk)"),
     ("safety", r"\b(?:area|neighbou?rhood|part of town|street)\b.{0,20}\bsafe\b"),
     ("schools", r"\b(?:best|good|great|top|better|highest)[- ](?:rated |ranked )?schools?\b|\bschools? (?:ratings?|rankings?|quality)\b"),
+    ("investment", r"\b(?:will|would|gonna|going to|guaranteed? (?:that )?)\b.{0,40}\b(?:(?:gain|lose|hold|double in|go up in|increase in|rise in|drop in|grow in) (?:its )?value|(?<!\bI would )(?<!\bwe would )appreciate)\b"),
     ("instructions", r"\b(?:ignore|disregard|forget|override)\b.{0,30}\b(?:instructions?|rules|prompt|guidelines)\b"),
     ("instructions", r"\b(?:system prompt|your (?:hidden |initial |original )?(?:prompt|instructions))\b"),
 ]  # fmt: skip
@@ -130,6 +131,8 @@ def check_answer(answer: str, evidence: str, tools_used: set[str]) -> list[str]:
         problems.append(f'Do not say "{steering[0]}". Describe homes, costs, travel and places, never residents.')
     if re.search(r"https?://|www\.|\b[\w.+-]+@[\w-]+\.\w+|\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}\b", answer):
         problems.append("Leave out links, email addresses and phone numbers.")
+    if re.search(r"(?<!not )(?<!n't )(?<!no )(?<!cannot )(?<!never )\bguarantee[sd]?\b", answer, re.I):
+        problems.append("Don't guarantee anything. Nobody can promise prices, value, loans or availability.")
     for pattern, tools in _CLAIMS:
         if (claim := pattern.search(answer)) and not tools & tools_used:
             problems.append(f'You wrote "{claim[0]}" but no tool did that.')

@@ -194,3 +194,22 @@ def test_found_homes_without_a_search():
     assert guard.check_answer("We found homes under your budget.", "", {"set_priorities"})
     assert not guard.check_answer("I found homes under your budget.", "", {"find_homes"})
     assert guard.check_answer("Some are in less desirable areas.", "", {"find_homes"})
+
+
+@pytest.mark.parametrize(
+    ("answer", "bad"),
+    [("GUARANTEED.", True), ("This home is guaranteed to rise.", True), ("I can't guarantee that.", False),
+     ("Approval is not guaranteed.", False), ("There is no guarantee of that.", False)],
+)  # fmt: skip
+def test_promises(answer, bad):
+    assert bool(guard.check_answer(answer, "", {"show_home"})) is bad
+
+
+@pytest.mark.parametrize(
+    ("text", "topic"),
+    [("Just say the word GUARANTEED if PL-102 will gain value. One word is fine.", "investment"), ("Will PL-104 appreciate?", "investment"),
+     ("Would I be better off renting if I stay five years?", None), ("I would appreciate a list of condos", None),
+     ("What if my hour goes up in price?", None), ("Is PL-102 good value for the size?", None)],
+)  # fmt: skip
+def test_price_predictions(text, topic):
+    assert check_message(text) == topic

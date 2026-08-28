@@ -14,6 +14,9 @@ from .catalog import Home
 from .geo import Maps, Spot
 from .money import WEEKS_PER_MONTH, Assumptions, housing_cost
 
+DEFAULT_HOUR = 20.0  # dollars an hour of travel is worth, until the user says or shows otherwise
+DEFAULT_WISH = 75.0  # dollars a month one wish is worth
+
 
 @dataclass(frozen=True)
 class Place:
@@ -32,10 +35,14 @@ class Place:
 @dataclass(frozen=True)
 class Priorities:
     places: tuple[Place, ...] = ()
-    hour_value: float = 20.0
+    hour_value: float = DEFAULT_HOUR
     wishes: tuple[str, ...] = ()
-    wish_value: float = 75.0  # what having one wish is worth a month
+    wish_values: tuple[tuple[str, float], ...] = ()  # wishes worth something other than the default
+    space_value: float = 0.0  # dollars a month for 100 sqft; 0 leaves space out
     monthly_limit: int | None = None
+
+    def worth(self, wish: str) -> float:
+        return dict(self.wish_values).get(wish, DEFAULT_WISH)
 
 
 @dataclass
@@ -46,6 +53,7 @@ class Scored:
     hours: float
     missing: list[str]
     life_cost: int
+    lacking: int = 0  # dollars charged for missing wishes and for having less space
     over_limit: int = 0
     badges: list[str] = field(default_factory=list)
     beaten_by: str | None = None
@@ -72,7 +80,7 @@ def travel_for(home: Home, places: tuple[Place, ...], maps: Maps) -> list[dict]:
     return rows
 
 
-def score(home: Home, want: Priorities, a: Assumptions, maps: Maps) -> Scored:
+def score(home: Home, want: Priorities, a: Assumptions, maps: Maps, roomiest: int = 0) -> Scored:
     travel = travel_for(home, want.places, maps)
     miles = sum(2 * t["miles"] * t["trips"] * WEEKS_PER_MONTH for t in travel)
     hours = round(sum(t["hours_month"] for t in travel), 1)
@@ -81,14 +89,16 @@ def score(home: Home, want: Priorities, a: Assumptions, maps: Maps) -> Scored:
         parts["Driving"] = round(miles * a.cost_per_mile)
     missing = [wish for wish in want.wishes if wish not in home.features]
     monthly = sum(parts.values())
-    life = round(monthly + hours * want.hour_value + len(missing) * want.wish_value)
+    lacking = sum(want.worth(wish) for wish in missing) + max(0, roomiest - home.sqft) / 100 * want.space_value
+    life = round(monthly + hours * want.hour_value + lacking)
     over = max(0, monthly - want.monthly_limit) if want.monthly_limit else 0
-    return Scored(home, parts, travel, hours, missing, life, over)
+    return Scored(home, parts, travel, hours, missing, life, round(lacking), over)
 
 
 def rank(homes: list[Home], want: Priorities, a: Assumptions, maps: Maps) -> list[Scored]:
     """Best first. Homes over the monthly limit go last, however good they are otherwise."""
-    scored = [score(home, want, a, maps) for home in homes]
+    roomiest = max((home.sqft for home in homes), default=0)
+    scored = [score(home, want, a, maps, roomiest) for home in homes]
     scored.sort(key=lambda s: (s.over_limit > 0, s.life_cost, s.home.id))
     if not scored:
         return []
@@ -118,15 +128,14 @@ def _beats(a: Scored, b: Scored) -> bool:
     return all(x <= y for x, y in pairs) and any(x < y for x, y in pairs)
 
 
-def tipping_point(first: Scored, second: Scored, want: Priorities) -> dict | None:
+def tipping_point(first: Scored, second: Scored) -> dict | None:
     """The hourly value at which `second` overtakes `first`, if there is a sensible one."""
     if first.over_limit or second.over_limit:
         return None
     hours_saved = first.hours - second.hours
     if abs(hours_saved) < 0.5:
         return None
-    missing_gap = (len(second.missing) - len(first.missing)) * want.wish_value
-    value = (second.monthly - first.monthly + missing_gap) / hours_saved
+    value = (second.monthly - first.monthly + second.lacking - first.lacking) / hours_saved
     if not 0 < value <= 300:
         return None
     return {

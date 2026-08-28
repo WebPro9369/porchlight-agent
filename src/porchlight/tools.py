@@ -396,7 +396,7 @@ def build_ranking(desk: Desk, pool: list[Home], hour_value=None, down_payment=No
         "moved": moved,
         "changes": changes,
         "trade_offs": [decide.trade_off(top[0], s) for s in top[1:]],
-        "tipping_point": decide.tipping_point(top[0], top[1], want) if len(top) > 1 else None,
+        "tipping_point": decide.tipping_point(top[0], top[1]) if len(top) > 1 else None,
         "settings": {
             "hour_value": want.hour_value,
             "wishes": list(want.wishes),

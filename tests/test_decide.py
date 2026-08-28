@@ -19,9 +19,13 @@ def test_best_home_has_the_lowest_life_cost(catalog, maps):
 
 
 def test_life_cost_adds_up(catalog, maps):
-    want = Priorities(places=(WORK,), hour_value=30, wishes=("pool", "garage"), wish_value=100)
+    want = Priorities(
+        places=(WORK,), hour_value=30, wishes=("pool", "garage"), wish_values=(("pool", 100), ("garage", 60))
+    )
     for s in decide.rank(pool(catalog), want, MONEY, maps):
-        assert s.life_cost == round(s.monthly + s.hours * 30 + len(s.missing) * 100)
+        assert s.life_cost == round(
+            s.monthly + s.hours * 30 + 100 * ("pool" in s.missing) + 60 * ("garage" in s.missing)
+        )
 
 
 def test_dearer_time_never_lengthens_the_winning_commute(catalog, maps):
@@ -36,7 +40,7 @@ def test_tipping_point_really_flips_the_order(catalog, maps):
     want, flips = Priorities(places=(WORK,), hour_value=20), 0
     ranked = decide.rank(pool(catalog), want, MONEY, maps)
     for other in ranked[1:]:
-        tip = decide.tipping_point(ranked[0], other, want)
+        tip = decide.tipping_point(ranked[0], other)
         if not tip:
             continue
         step = 2 if tip["direction"] == "above" else -2

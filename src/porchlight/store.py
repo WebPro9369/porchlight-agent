@@ -1,0 +1,152 @@
+"""Visitors, their chats, saved homes and what they told us, in one SQLite file.
+
+A visitor is a random secret that the client keeps. Every query is scoped to a visitor, so one
+visitor can never read another's chats. Only a hash of the secret is stored.
+"""
+
+import hashlib
+import json
+import secrets
+import sqlite3
+import threading
+from datetime import UTC, datetime
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, Field
+
+SCHEMA = """
+create table if not exists visitors (
+  id integer primary key, key_hash text unique not null, profile text not null default '{}', created text not null
+);
+create table if not exists chats (
+  id text primary key, visitor integer not null references visitors(id) on delete cascade,
+  title text not null, state text not null default '{}', created text not null, updated text not null
+);
+create table if not exists messages (
+  id integer primary key, chat text not null references chats(id) on delete cascade,
+  role text not null, text text not null, extra text not null default '{}', created text not null
+);
+create table if not exists saved (
+  visitor integer not null references visitors(id) on delete cascade, home text not null, created text not null,
+  primary key (visitor, home)
+);
+create index if not exists messages_by_chat on messages(chat, id);
+create index if not exists chats_by_visitor on chats(visitor, updated);
+"""
+
+MAX_PLACES = 5
+
+
+class PlaceEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=60)
+    where: str = Field(default="", max_length=120)
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    trips: float = Field(default=5, ge=0, le=21)
+
+
+class Profile(BaseModel):
+    """What the visitor told us. All of it is optional."""
+
+    model_config = ConfigDict(extra="forbid")
+    places: list[PlaceEntry] = Field(default_factory=list, max_length=MAX_PLACES)
+    income: int | None = Field(default=None, ge=0, le=100_000_000)
+    monthly_debts: int | None = Field(default=None, ge=0, le=1_000_000)
+    savings: int | None = Field(default=None, ge=0, le=100_000_000)
+    down_payment: int | None = Field(default=None, ge=0, le=100_000_000)
+    monthly_limit: int | None = Field(default=None, ge=0, le=1_000_000)
+    hour_value: float = Field(default=20, ge=0, le=300)
+    wishes: list[str] = Field(default_factory=list, max_length=10)
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+def _hash(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+class Store:
+    def __init__(self, path: str | Path):
+        if str(path) != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self._db.row_factory = sqlite3.Row
+        self._lock = threading.Lock()
+        self._db.executescript("pragma journal_mode=wal; pragma foreign_keys=on;" + SCHEMA)
+
+    def _run(self, sql: str, *values) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._db.execute(sql, values).fetchall()
+
+    # Visitors
+    def new_visitor(self) -> str:
+        key = secrets.token_urlsafe(32)
+        self._run("insert into visitors (key_hash, created) values (?, ?)", _hash(key), _now())
+        return key
+
+    def visitor(self, key: str) -> int | None:
+        rows = self._run("select id from visitors where key_hash = ?", _hash(key))
+        return rows[0]["id"] if rows else None
+
+    def forget(self, visitor: int) -> None:
+        """Delete a visitor and everything of theirs."""
+        self._run("delete from visitors where id = ?", visitor)
+
+    def profile(self, visitor: int) -> Profile:
+        return Profile(**json.loads(self._run("select profile from visitors where id = ?", visitor)[0]["profile"]))
+
+    def set_profile(self, visitor: int, profile: Profile) -> None:
+        self._run("update visitors set profile = ? where id = ?", profile.model_dump_json(), visitor)
+
+    # Chats
+    def new_chat(self, visitor: int, title: str) -> str:
+        chat, now = secrets.token_hex(8), _now()
+        self._run("insert into chats values (?, ?, ?, '{}', ?, ?)", chat, visitor, title, now, now)
+        return chat
+
+    def chats(self, visitor: int) -> list[dict]:
+        rows = self._run(
+            "select id, title, created, updated from chats where visitor = ? order by updated desc, rowid desc", visitor
+        )
+        return [dict(row) for row in rows]
+
+    def chat(self, visitor: int, chat: str) -> dict | None:
+        rows = self._run(
+            "select id, title, state, created, updated from chats where visitor = ? and id = ?", visitor, chat
+        )
+        return dict(rows[0]) | {"state": json.loads(rows[0]["state"])} if rows else None
+
+    def set_state(self, chat: str, state: dict) -> None:
+        self._run("update chats set state = ? where id = ?", json.dumps(state), chat)
+
+    def rename_chat(self, chat: str, title: str) -> None:
+        self._run("update chats set title = ? where id = ?", title, chat)
+
+    def delete_chat(self, visitor: int, chat: str) -> bool:
+        return bool(self._run("delete from chats where visitor = ? and id = ? returning id", visitor, chat))
+
+    def add_message(self, chat: str, role: str, text: str, extra: dict | None = None) -> int:
+        now = _now()
+        rows = self._run(
+            "insert into messages (chat, role, text, extra, created) values (?, ?, ?, ?, ?) returning id",
+            chat, role, text, json.dumps(extra or {}), now,
+        )  # fmt: skip
+        self._run("update chats set updated = ? where id = ?", now, chat)
+        return rows[0]["id"]
+
+    def messages(self, chat: str) -> list[dict]:
+        rows = self._run("select id, role, text, extra, created from messages where chat = ? order by id", chat)
+        return [dict(row) | {"extra": json.loads(row["extra"])} for row in rows]
+
+    # Saved homes
+    def saved(self, visitor: int) -> list[str]:
+        return [r["home"] for r in self._run("select home from saved where visitor = ? order by created", visitor)]
+
+    def set_saved(self, visitor: int, home: str, on: bool) -> None:
+        if on:
+            self._run("insert or ignore into saved values (?, ?, ?)", visitor, home, _now())
+        else:
+            self._run("delete from saved where visitor = ? and home = ?", visitor, home)

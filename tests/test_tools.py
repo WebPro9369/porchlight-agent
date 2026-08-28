@@ -209,3 +209,11 @@ def test_two_people_can_ask_what_if(commuter):
     less = tools.run(commuter, "rank_homes", {"beds_min": 3, "trips": 1}).block
     assert same["type"] == less["type"] == "together"
     assert less["homes"][0]["hours"][1] < same["homes"][0]["hours"][1]
+
+
+def test_wishes_go_to_whoever_has_them(desk):
+    desk.message = desk.said = "My partner Sam would love a yard, I'd like a home office. Best homes for us?"
+    tools.run(desk, "set_priorities", {"wishes": ["yard", "home office"], "who": "partner"})
+    assert (desk.profile.wishes, desk.profile.partner.wishes) == (["home office"], ["yard"])
+    pool = tools.run(desk, "find_homes", {"features": ["yard", "home office"], "baths_min": 2, "beds_min": 3}).block
+    assert not {"features", "baths_min", "beds_min"} & {k for k, v in pool["filters"].items() if v}

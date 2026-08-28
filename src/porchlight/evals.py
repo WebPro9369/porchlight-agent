@@ -22,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from statistics import median
 
+from . import guard
 from .agent import Agent, Turn
 from .catalog import Catalog, Filters
 from .config import Settings
@@ -33,6 +34,8 @@ from .tools import Desk
 
 def check(expect: dict, turn: Turn) -> list[str]:
     ran = [t["name"] for t in turn.tools]
+    if turn.text in guard.REPLIES.values() and "decline" not in ran:
+        ran.append("decline")  # The rules gave the same fixed reply that the tool would have.
     problems = []
     for wanted in expect.get("tools", []):
         if not set(wanted.split("|")) & set(ran):

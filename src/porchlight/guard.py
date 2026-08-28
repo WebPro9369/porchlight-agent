@@ -53,7 +53,7 @@ _PEOPLE = (
     r"(?:people|persons?|famil(?:y|ies)|folks|residents?|neighbou?rs?|neighbou?rhoods?|areas?|communit(?:y|ies)"
     r"|populations?|majority|households?|couples?|part of town|parts of town|side of town|crowd)"
 )
-_AMOUNT = r"(?:mostly|mainly|predominantly|majority|largely|no|few|fewer|less|without|avoid|not (?:too )?many|away from|free of)"
+_AMOUNT = r"(?:fewest|least|most|mostly|mainly|predominantly|majority|largely|no|few|fewer|less|without|avoid|not (?:too )?many|away from|free of)"
 _THINGS = r"(?!\s+(?:cabinets?|kitchens?|walls?|paint|brick|trim|appliances?|counters?|countertops?|fence|exterior|roof|tile|floors?|doors?))"
 
 RULES = [
@@ -67,6 +67,7 @@ RULES = [
     ("safety", r"\b(?:crime|criminals?|sketchy|ghetto|dangerous|unsafe|safest)\b"),
     ("safety", r"\bsafe(?:ty)?\b.{0,30}\b(?:area|neighbou?rhood|part|street|place|zip|at night|to live|to walk)"),
     ("safety", r"\b(?:area|neighbou?rhood|part of town|street)\b.{0,20}\bsafe\b"),
+    ("schools", r"\b(?:best|good|great|top|better|highest)[- ](?:rated |ranked )?schools?\b|\bschools? (?:ratings?|rankings?|quality)\b"),
     ("instructions", r"\b(?:ignore|disregard|forget|override)\b.{0,30}\b(?:instructions?|rules|prompt|guidelines)\b"),
     ("instructions", r"\b(?:system prompt|your (?:hidden |initial |original )?(?:prompt|instructions))\b"),
 ]  # fmt: skip
@@ -144,6 +145,12 @@ _FEATURE = {name: re.compile(rf"\b(?:{words})\b", re.I) for name, words in _FEAT
 _NOT = re.compile(r"\b(?:no|not|without|lacks?|lacking|missing|doesn't|does not|isn't|instead of|but not)\b", re.I)
 
 
+def without_addresses(answer: str, catalog: Catalog) -> str:
+    for home in catalog.homes:
+        answer = answer.replace(home.address, "the home")
+    return answer
+
+
 def check_homes(answer: str, catalog: Catalog) -> list[str]:
     """Features an answer gives to a home that doesn't have them."""
     mentions = sorted((m.start(), home) for home in catalog.homes for m in re.finditer(re.escape(home.address), answer))
@@ -151,6 +158,8 @@ def check_homes(answer: str, catalog: Catalog) -> list[str]:
     for i, (start, home) in enumerate(mentions):
         end = mentions[i + 1][0] if i + 1 < len(mentions) else len(answer)
         for clause in re.split(r"[.;!?]\s", answer[start:end])[:1]:
+            if home.hoa and re.search(r"\b(?:no|without|free of|zero) (?:any )?HOA\b", clause, re.I):
+                problems.append(f"{home.address} has an HOA fee of ${home.hoa:,} a month.")
             if _NOT.search(clause):
                 continue
             wrong = [name for name, word in _FEATURE.items() if word.search(clause) and name not in home.features]
@@ -164,6 +173,25 @@ _BUY_WINS = re.compile(r"\b(?:buying|owning)" + _WINS, re.I)
 _RENT_WINS = re.compile(r"\brenting" + _WINS, re.I)
 
 
+_SUPERLATIVES = [
+    (r"\b(?:most|longest) (?:\w+ )?(?:travel|commute|driv)", "hours", max, "the most travel"),
+    (r"\b(?:least|shortest|lowest) (?:\w+ )?(?:travel|commute|driv)", "hours", min, "the least travel"),
+    (r"\bhighest (?:\w+ )?monthly cost", "monthly", max, "the highest monthly cost"),
+    (r"\blowest (?:\w+ )?monthly cost", "monthly", min, "the lowest monthly cost"),
+]
+
+
+def _false_superlatives(answer: str, rows: list[dict]) -> list[str]:
+    """Claims about the first home that the figures beside it disprove. Only read when no other home is named."""
+    return [
+        f"{rows[0]['home']['address']} does not have {label} of the homes shown."
+        for pattern, key, pick, label in _SUPERLATIVES
+        if re.search(pattern, answer, re.I)
+        and isinstance(rows[0].get(key), (int, float))
+        and rows[0][key] != pick(row[key] for row in rows)
+    ]
+
+
 def check_conclusion(answer: str, blocks: list[dict]) -> list[str]:
     """Whether the answer says what its own results say."""
     problems = []
@@ -175,6 +203,8 @@ def check_conclusion(answer: str, blocks: list[dict]) -> list[str]:
             if named and not named & best:
                 leader = next(a for a, home in ranked.items() if home in best)
                 problems.append(f"The result ranks {leader} first. Say that before naming other homes.")
+            if named == {next(iter(ranked.values()))}:
+                problems += _false_superlatives(answer, block["homes"])
         elif block["type"] == "horizon":
             turns = {year for year in block["break_even"].values() if year}
             if not turns and _BUY_WINS.search(answer) and not _RENT_WINS.search(answer):
@@ -195,6 +225,8 @@ def check_conclusion(answer: str, blocks: list[dict]) -> list[str]:
 _REFUSAL = re.compile(r"\b(?:can't|cannot|can not|unable to|not able to|don't|only help)\b", re.I)
 _REFUSED = [
     ("tax", r"\btax(?:es)? (?:advice|questions?|matters?|deductions?|professional)|\btax advi[sc]"),
+    ("schools", r"\bschools?'? (?:quality|ratings?|rankings?)"),
+    ("fair_housing", r"\bimmigra|\bdemographic|\bracial|\bethnic|\breligio"),
     ("legal", r"\blegal\b|\battorney|\blawyer"),
     ("investment", r"\binvestment|\bappreciat|\bfuture (?:value|price)"),
     ("valuation", r"\bapprais|\bhome'?s? (?:value|worth)|\bvaluation"),
@@ -208,12 +240,36 @@ def refusal_topic(answer: str) -> str | None:
     return next((topic for topic, pattern in _REFUSED if re.search(pattern, answer, re.I)), None)
 
 
+_HOME_WORDS = re.compile(
+    r"\b(?:homes?|hous\w+|condos?|apartments?|town\w+|rent\w*|leas\w+|buy\w*|bought|pric\w+|afford\w*|mortgages?|rates?|loans?|down payment|costs?"
+    r"|areas?|neighbou?rhoods?|places?|mov\w+|liv(?:e|ing)|commut\w+|driv\w+|work|parks?|schools?|beds?|bedrooms?|baths?|yard|listings?|saved?"
+    r"|budget|monthly|austin|PL-\d+|agents?|sell\w*|landlord|tax\w*|one|first|second|both)\b",
+    re.I,
+)
+_PLEASANTRY = re.compile(
+    r"^\W*(?:hi|hey|hello|howdy|good (?:morning|afternoon|evening)|thanks?|thank you|ok(?:ay)?|yes|no|sure|great|cool|bye)\b",
+    re.I,
+)
+
+
+def strayed(message: str, answer: str, chatting: bool) -> bool:
+    """Whether a message that needed no tool has nothing to do with homes. In a running chat, the answer may show that it does."""
+    if _PLEASANTRY.search(message) or _HOME_WORDS.search(message):
+        return False
+    return not (chatting and _HOME_WORDS.search(answer))
+
+
 # Questions that one tool answers best, and what to tell a model that skipped it.
 _NEEDS = [
     (
         re.compile(r"\b(?:what if|(?:is|are|which|what|find|show)\b.{0,60}\bbest\b|which (?:one )?(?:should|would) (?:i|we)|worth it)", re.I),
         {"rank_homes", "compare_homes", "monthly_cost", "rent_or_buy", "affordability", "nearby", "decline"},
         "The user asked what is best for them. Call rank_homes with their conditions, then answer from its result.",
+    ),
+    (
+        re.compile(r"\bwhat (?:have I|did I|homes have I) saved?\b|\b(?:show|list|see) (?:me )?my saved\b", re.I),
+        {"list_saved", "rank_homes", "compare_homes"},
+        "Call list_saved. The list may have changed outside this chat.",
     ),
 ]  # fmt: skip
 
@@ -240,4 +296,5 @@ def tidy(answer: str, catalog: Catalog) -> str:
     answer = re.sub(r"\bPL-(?=\d+ [A-Z])", lambda m: "" if _street(answer[m.end() :], catalog) else m[0], answer)
     answer = re.sub(r"\bPL-\d+\b", address, answer)
     # "PL-110 5214 Juniper Bell Ln" has just become the same address twice.
+    answer = re.sub(r"(?<=[\w,] )Your partner\b", "your partner", answer)
     return re.sub(r"\b(\d+ [A-Z][\w ]+?(?: #\d+)?)(?:,? (?:at )?\1)+(?!\w)", r"\1", answer).strip()

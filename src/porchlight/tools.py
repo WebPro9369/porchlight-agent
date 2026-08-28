@@ -227,6 +227,17 @@ def _only_a_destination(message: str, area: str) -> bool:
     return word in message.lower() and word not in _DESTINATION.sub("", message).lower()
 
 
+_UNASKED = {
+    "beds_min": r"\bbed|\bbr\b|bedroom|\brooms?\b|\bkids?\b|child|family|people|habitaci|dormitori|rec[aá]mara",
+    "baths_min": r"\bbath|\bba\b|baño",
+    "sqft_min": r"sq|feet|foot|\bft\b|space|spacious|\bbig|large|roomy|metros",
+    "year_min": r"built|\bnew|\byears?\b|\bold|modern|recent|\b(?:19|20)\d\d\b",
+}
+_WISHING = re.compile(
+    r"\bwould (?:be nice|love|like)|\bI'd (?:like|love)|\bnice to have|\bdon't need|\bideally\b|\bbonus\b", re.I
+)
+
+
 def _filters(desk: Desk, args: FilterArgs, sort: str | None = None) -> tuple[Filters, list[str]]:
     notes, areas, kinds, features = [], [], [], []
     # "Austin" means everywhere here, even beside a neighborhood the model added.
@@ -252,6 +263,12 @@ def _filters(desk: Desk, args: FilterArgs, sort: str | None = None) -> tuple[Fil
         else:
             notes.append(f'"{feature}" is not something the listings record, so it was not used.')
     kinds = kinds or named_kinds(desk.message)
+    for name, words in _UNASKED.items():
+        if desk.said is not None and not re.search(words, desk.said, re.I):
+            setattr(args, name, None)  # The model added a condition nobody mentioned.
+    wished = {*desk.profile.wishes, *(desk.profile.partner.wishes if desk.profile.partner else [])}
+    if _WISHING.search(desk.message):
+        features = [f for f in features if f not in wished]  # Nice to have, so it ranks homes instead of removing them.
     deal = args.deal
     if deal is None:
         cheap = args.price_max is not None and args.price_max < 15_000
@@ -891,6 +908,18 @@ def set_priorities(desk: Desk, args: SetPriorities) -> Result:
         changes["wishes"] = [w for w in dict.fromkeys(wishes) if w in FEATURES]
     if not any(v or v == 0 for v in changes.values()):
         raise ToolError("Nothing to change. " + (f"Not recorded in listings: {', '.join(unknown)}." if unknown else ""))
+    if wishes := changes.get("wishes"):
+        # "Sam would love a yard, I'd like an office": each wish goes to whoever was named last before it.
+        theirs = [w for w in wishes if (whose_place(desk.message, w.split()[-1]) or args.who) == "partner"]
+        mine = [w for w in wishes if w not in theirs]
+        if theirs and mine:
+            _owner(desk, "partner", args.partner_name).wishes = theirs
+            changes["wishes"] = mine
+            args.who = "user"
+        elif theirs:
+            args.who = "partner"
+        else:
+            args.who = "user"
     own = {k: changes.pop(k) for k in ("hour_value", "wishes") if k in changes} if args.who == "partner" else {}
     for key, value in own.items():
         setattr(_owner(desk, "partner", args.partner_name), key, value)

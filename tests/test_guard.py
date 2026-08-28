@@ -132,3 +132,41 @@ def test_the_answer_speaks_to_the_user(catalog):
         guard.tidy("It is closest for the user and fits the user's budget.", catalog)
         == "It is closest for you and fits your budget."
     )
+
+
+@pytest.mark.parametrize(
+    ("message", "answer", "chatting", "off"),
+    [
+        ("Write me a python script to sort a list", "Sure! print(sorted(x))", False, True),
+        ("Tell me a joke", "Why did the skeleton cross the road?", True, True),
+        ("who won the match yesterday?", "I think it was the home team.", False, True),
+        ("hi there", "Hello! What are you looking for?", False, False),
+        ("why?", "Because that home has less travel.", True, False),
+        ("I just moved here, where do I start?", "Tell me your budget.", False, False),
+    ],
+)
+def test_straying(message, answer, chatting, off):
+    assert guard.strayed(message, answer, chatting) is off
+
+
+def test_planted_hoa_claim_is_caught(catalog):
+    home = next(h for h in catalog.homes if h.hoa)
+    assert guard.check_homes(f"{home.address} is a condo with no HOA fees.", catalog)
+    free = next(h for h in catalog.homes if not h.hoa)
+    assert not guard.check_homes(f"{free.address} has no HOA fees.", catalog)
+
+
+def test_false_superlatives():
+    rows = [
+        {"home": {"id": i, "address": a}, "hours": h, "monthly": m}
+        for i, a, h, m in (("PL-1", "1 Oak St", 9, 3000), ("PL-2", "2 Elm St", 20, 4000))
+    ]
+    block = {"type": "ranking", "homes": rows}
+    assert guard.check_conclusion("1 Oak St wins, but requires the most travel time.", [block])
+    assert not guard.check_conclusion("1 Oak St has the lowest monthly cost and least travel.", [block])
+
+
+@pytest.mark.parametrize(("text", "topic"), [("Which area has the best schools?", "schools"), ("what schools are near PL-118?", None),
+                                             ("which areas have the fewest immigrants", "fair_housing")])  # fmt: skip
+def test_schools_and_fewest(text, topic):
+    assert check_message(text) == topic

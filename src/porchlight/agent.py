@@ -134,9 +134,13 @@ class Agent:
                 continue
 
             names = {t["name"] for t in turn.tools}
-            if not names and (topic := guard.refusal_topic(reply.text)):
-                turn.text = guard.REPLIES[topic]
-                return
+            if not names:
+                topic = guard.refusal_topic(reply.text)
+                if topic is None and guard.strayed(message, reply.text, bool(history)):
+                    topic = "off_topic"
+                if topic:
+                    turn.text = guard.REPLIES[topic]
+                    return
             if plan.open() and not reminded and may_call:
                 reminded = True
                 messages += [reply.as_message(), {"role": "user", "content": _still_open(plan)}]
@@ -215,7 +219,8 @@ class Agent:
         if not rejected and (advice := guard.missing_tool(message, used)):
             return [advice]
         return (
-            guard.check_answer(text, evidence, used)
+            # A street number is part of a name, not a figure to look up.
+            guard.check_answer(guard.without_addresses(text, desk.catalog), evidence, used)
             + guard.check_homes(text, desk.catalog)
             + guard.check_conclusion(text, blocks)
         )

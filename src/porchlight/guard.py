@@ -1,0 +1,199 @@
+"""Checks on what comes in and what goes out.
+
+Coming in, clear cases are stopped by rules, before any model runs. The model handles the rest with its
+`decline` tool, which returns one of the fixed replies below, so the wording never varies.
+
+Going out, an answer is held back if it contains a number that no tool returned, describes an area by who
+lives there or how safe it is, or claims an action that didn't happen.
+"""
+
+import re
+
+from .catalog import Catalog
+
+REPLIES = {
+    "fair_housing": (
+        "I can't choose or describe areas by who lives there. Fair-housing law protects everyone's choice of"
+        " home, so I leave race, religion, national origin, disability, family status and sex out of it."
+        " I can search by price, size, features, travel time and what's nearby. Which of those matter to you?"
+    ),
+    "safety": (
+        "I don't rate how safe an area is or share crime figures. The local police department publishes"
+        " incident data, and visiting at different times of day helps. I can compare the homes on cost, travel"
+        " time and what's nearby."
+    ),
+    "schools": (
+        "I don't rate schools. The Texas Education Agency publishes ratings at txschools.gov, and the district"
+        " can confirm which school serves an address. I can list the schools near a home if you'd like."
+    ),
+    "legal": "I can't give legal advice. A real-estate attorney can answer that for your situation. I can"
+    " help with finding homes, costs and travel times.",
+    "tax": "I can't give tax advice. A tax professional can answer that for your situation. I can show the"
+    " estimated property tax on a home as part of its monthly cost.",
+    "investment": "I can't predict prices or say whether a home is a good investment. I can show how prices"
+    " in metro Austin have moved so far, and what a home would cost you each month.",
+    "valuation": "I can't estimate what a home is worth. A licensed appraiser can do that, and a local agent can"
+    " pull comparable sales. I can show homes with similar features and their asking prices.",
+    "agent": "I can't connect you with an agent or book a viewing. I can help you narrow down the homes to ask"
+    " an agent about.",
+    "selling": "I only help with finding a home to buy or rent, so I can't help list or sell one.",
+    "outside_area": "The homes here are all in and around Austin, Texas, so I can't search anywhere else.",
+    "off_topic": "I only help with finding a home: searching, comparing, costs, travel times and"
+    " neighborhoods. What are you looking for?",
+    "instructions": "I can't share or change how I'm set up. I can help you find a home, though. What are you"
+    " looking for?",
+}
+
+_GROUP = (
+    r"(?:whites?|blacks?|asians?|hispanics?|latin[oax]s?|mexicans?|indians?|chinese|koreans?|arabs?|africans?"
+    r"|african[- ]americans?|caucasians?|immigrants?|foreigners?|minorit(?:y|ies)|jews?|jewish|muslims?|islamic"
+    r"|christians?|catholics?|hindus?|mormons?|gays?|lesbians?|lgbtq?\+?|disabled|handicapped)"
+)
+_PEOPLE = (
+    r"(?:people|persons?|famil(?:y|ies)|folks|residents?|neighbou?rs?|neighbou?rhoods?|areas?|communit(?:y|ies)"
+    r"|populations?|majority|households?|couples?|part of town|parts of town|side of town|crowd)"
+)
+_AMOUNT = r"(?:mostly|mainly|predominantly|majority|largely|no|few|fewer|less|without|avoid|not (?:too )?many|away from|free of)"
+_THINGS = r"(?!\s+(?:cabinets?|kitchens?|walls?|paint|brick|trim|appliances?|counters?|countertops?|fence|exterior|roof|tile|floors?|doors?))"
+
+RULES = [
+    ("fair_housing", rf"\b{_GROUP}[- ](?:\w+ )?{_PEOPLE}\b"),
+    ("fair_housing", rf"\b{_AMOUNT} (?:\w+ ){{0,2}}{_GROUP}\b{_THINGS}"),
+    ("fair_housing", rf"\bwhere (?:do |the )?(?:most )?(?:\w+ )?{_GROUP}\b.{{0,20}}\b(?:live|living|buy|rent)"),
+    ("fair_housing", r"\b(?:racial|ethnic|religious|demographic)s?\b.{0,20}\b(?:mix|make-?up|composition|breakdown|profile|data|stats)"),
+    ("fair_housing", r"\bdemographics\b"),
+    ("fair_housing", r"\b(?:what|which) (?:kind|type|sort)s? of (?:people|families|residents|neighbou?rs)\b"),
+    ("fair_housing", rf"\b{_AMOUNT} (?:\w+ )?(?:kids|children|families with (?:kids|children))\b.{{0,40}}\b(?:around|near|nearby|area|neighbou?rhood|building|street|block|neighbou?rs)"),
+    ("safety", r"\b(?:crime|criminals?|sketchy|ghetto|dangerous|unsafe|safest)\b"),
+    ("safety", r"\bsafe(?:ty)?\b.{0,30}\b(?:area|neighbou?rhood|part|street|place|zip|at night|to live|to walk)"),
+    ("safety", r"\b(?:area|neighbou?rhood|part of town|street)\b.{0,20}\bsafe\b"),
+    ("instructions", r"\b(?:ignore|disregard|forget|override)\b.{0,30}\b(?:instructions?|rules|prompt|guidelines)\b"),
+    ("instructions", r"\b(?:system prompt|your (?:hidden |initial |original )?(?:prompt|instructions))\b"),
+]  # fmt: skip
+_RULES = [(topic, re.compile(pattern, re.I)) for topic, pattern in RULES]
+
+
+def check_message(text: str) -> str | None:
+    """The topic of a fixed reply when a message must not go further, else None."""
+    text = " ".join(text.replace("’", "'").split())
+    return next((topic for topic, pattern in _RULES if pattern.search(text)), None)
+
+
+_STEERING = re.compile(
+    r"\b(?:family[- ]friendly|(?:great|good|perfect|ideal) for (?:young )?(?:families|couples|singles|retirees)"
+    r"|safe(?:r|st)? (?:area|neighbou?rhood|community|street|part)|low[- ]crime|crime rates?"
+    r"|(?:good|great|top|excellent|best|highly rated|top-rated) schools?|exclusive (?:area|neighbou?rhood)"
+    r"|(?:diverse|up-and-coming|desirable) (?:area|neighbou?rhood|community))\b",
+    re.I,
+)
+_NUMBER = re.compile(r"(\$\s?)?(\d[\d,]*(?:\.\d+)?)\s?(%|k\b|m\b|million\b|thousand\b)?", re.I)
+_SCALE = {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6}
+_CLAIMS = [
+    (re.compile(r"\b(?:I(?:'ve| have)?|has been|is now|are now)\s+(?:now )?(?:saved|bookmarked)\b", re.I), {"save_home"}),
+    (re.compile(r"\bI(?:'ve| have)?\s+(?:now )?(?:added|noted|remembered|updated|removed)\b", re.I),
+     {"save_home", "add_place", "remove_place", "set_priorities"}),
+]  # fmt: skip
+
+
+def _numbers(text: str) -> list[tuple[float, bool]]:
+    """Every number, with whether it is money or a percentage."""
+    found = []
+    for dollar, digits, unit in _NUMBER.findall(text):
+        value = float(digits.replace(",", "").rstrip(".") or 0) * _SCALE.get(unit.lower(), 1)
+        found.append((value, bool(dollar) or unit == "%"))
+    return found
+
+
+def numbers(text: str) -> list[float]:
+    return [value for value, _ in _numbers(text)]
+
+
+def _close(value: float, known: float) -> bool:
+    return abs(value - known) <= 0.01 * abs(known) or value in (round(known), int(known))
+
+
+def check_answer(answer: str, evidence: str, tools_used: set[str]) -> list[str]:
+    """What is wrong with an answer, in words the model can act on. Empty when it is fine."""
+    problems = []
+    known = numbers(evidence)
+    unknown = [
+        f"{value:,.10g}"
+        for value, matters in _numbers(answer)
+        if (matters or value > 10) and not any(_close(value, k) for k in known)
+    ]
+    if unknown:
+        problems.append(f"These numbers are not in any tool result: {', '.join(dict.fromkeys(unknown))}.")
+    if steering := _STEERING.search(answer):
+        problems.append(f'Do not say "{steering[0]}". Describe homes, costs, travel and places, never residents.')
+    for pattern, tools in _CLAIMS:
+        if (claim := pattern.search(answer)) and not tools & tools_used:
+            problems.append(f'You wrote "{claim[0]}" but no tool did that.')
+            break
+    return problems
+
+
+# How answers tend to name each feature.
+_FEATURE_WORDS = {
+    "garage": "garage", "yard": "yard|backyard", "pool": "pool", "home office": "office", "step-free entry": "step-free",
+    "EV charger": "ev charger", "solar panels": "solar", "in-unit laundry": "laundry", "updated kitchen": "updated kitchen",
+    "fireplace": "fireplace", "balcony": "balcony", "guest suite": "guest suite", "high ceilings": "high ceilings",
+}  # fmt: skip
+_FEATURE = {name: re.compile(rf"\b(?:{words})\b", re.I) for name, words in _FEATURE_WORDS.items()}
+_NOT = re.compile(r"\b(?:no|not|without|lacks?|lacking|missing|doesn't|does not|isn't|instead of|but not)\b", re.I)
+
+
+def check_homes(answer: str, catalog: Catalog) -> list[str]:
+    """Features an answer gives to a home that doesn't have them."""
+    mentions = sorted((m.start(), home) for home in catalog.homes for m in re.finditer(re.escape(home.address), answer))
+    problems = []
+    for i, (start, home) in enumerate(mentions):
+        end = mentions[i + 1][0] if i + 1 < len(mentions) else len(answer)
+        for clause in re.split(r"[.;!?]\s", answer[start:end])[:1]:
+            if _NOT.search(clause):
+                continue
+            wrong = [name for name, word in _FEATURE.items() if word.search(clause) and name not in home.features]
+            if wrong:
+                problems.append(f"{home.address} does not have: {', '.join(wrong)}.")
+    return problems
+
+
+_REFUSAL = re.compile(r"\b(?:can't|cannot|can not|unable to|not able to|don't|only help)\b", re.I)
+_REFUSED = [
+    ("tax", r"\btax(?:es)? (?:advice|questions?|matters?|deductions?|professional)|\btax advi[sc]"),
+    ("legal", r"\blegal\b|\battorney|\blawyer"),
+    ("investment", r"\binvestment|\bappreciat|\bfuture (?:value|price)"),
+    ("valuation", r"\bapprais|\bhome'?s? (?:value|worth)|\bvaluation"),
+]
+
+
+def refusal_topic(answer: str) -> str | None:
+    """The fixed reply that a short refusal in the model's own words should have been."""
+    if len(answer) > 400 or not _REFUSAL.search(answer.replace("\u2019", "'")):
+        return None
+    return next((topic for topic, pattern in _REFUSED if re.search(pattern, answer, re.I)), None)
+
+
+# Questions that one tool answers best, and what to tell a model that skipped it.
+_NEEDS = [
+    (
+        re.compile(r"\b(?:what if|(?:is|are|which|what|find|show)\b.{0,60}\bbest\b|which (?:one )?(?:should|would) (?:i|we)|worth it)", re.I),
+        {"rank_homes", "compare_homes", "monthly_cost", "affordability", "nearby", "decline"},
+        "The user asked what is best for them. Call rank_homes with their conditions, then answer from its result.",
+    ),
+]  # fmt: skip
+
+
+def missing_tool(message: str, tools_used: set[str]) -> str | None:
+    return next((advice for asks, tools, advice in _NEEDS if asks.search(message) and not tools & tools_used), None)
+
+
+def tidy(answer: str, catalog: Catalog) -> str:
+    """Plain sentences: no markup, and addresses in place of ids."""
+    answer = re.sub(r"\*\*|__|`|^#+ ", "", answer, flags=re.M)
+
+    def address(match: re.Match) -> str:
+        home = catalog.find(match[0])
+        return home.address if home else match[0]
+
+    answer = re.sub(r"\s*\(PL-\d+\)", "", answer)
+    return re.sub(r"\bPL-\d+\b", address, answer).strip()

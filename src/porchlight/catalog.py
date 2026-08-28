@@ -10,6 +10,8 @@ from dataclasses import asdict, dataclass, replace
 from functools import cache
 from pathlib import Path
 
+from .screen import clean
+
 DATA = Path(__file__).parent / "data"
 
 FEATURES = (
@@ -57,6 +59,9 @@ class Home:
         if self.features:
             parts.append("has " + ", ".join(self.features))
         return "; ".join(parts)
+
+    def stored(self) -> dict:
+        return asdict(self) | {"features": list(self.features)}
 
     def as_dict(self) -> dict:
         return asdict(self) | {"features": list(self.features), "price_text": self.price_text}
@@ -129,9 +134,14 @@ class Catalog:
         self._area_words |= {zip_code: name for name, zip_code in {(h.area, h.zip) for h in homes}}
 
     @classmethod
-    def bundled(cls) -> "Catalog":
-        rows = json.loads((DATA / "listings.json").read_text())
-        return cls([Home(**{**row, "features": tuple(row["features"])}) for row in rows])
+    def load(cls, path: str | Path = "") -> "Catalog":
+        """The made-up homes, or those in a file written by `porchlight import`."""
+        rows = json.loads(Path(path or DATA / "listings.json").read_text())
+        # Descriptions are cleaned here too, so a file from elsewhere can't skip the importer's screening.
+        homes = [
+            Home(**{**r, "features": tuple(r["features"]), "description": clean(r["description"])[0]}) for r in rows
+        ]
+        return cls(homes)
 
     def area(self, text: str) -> str | None:
         """The area a name or ZIP refers to, or None."""

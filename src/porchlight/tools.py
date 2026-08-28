@@ -1,0 +1,760 @@
+"""The tools the model can call.
+
+Each tool is a pydantic model of its arguments plus a function. It returns a `Result`: text for the
+model to read, and a block of plain data for whatever client is showing the chat. Blocks hold no
+markup and no layout.
+"""
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
+
+from . import decide, guard, money
+from .catalog import FEATURES, KINDS, SORTS, Catalog, Filters, Home, load_json
+from .geo import MAP_SOURCE, NEARBY_KINDS, Maps, Spot, crow_miles, estimate
+from .store import MAX_PLACES, PlaceEntry, Profile
+
+SHOWN = 6  # homes in one block
+
+
+@dataclass
+class Result:
+    text: str
+    block: dict | None = None
+    sources: list[dict] = field(default_factory=list)
+    final: bool = False  # the text is the whole answer; the model adds nothing
+
+
+class ToolError(Exception):
+    """A problem to put to the model in plain words."""
+
+
+@dataclass
+class Desk:
+    """Everything a tool may read or change during one turn."""
+
+    catalog: Catalog
+    maps: Maps
+    profile: Profile
+    saved: list[str]
+    shown: list[str] = field(default_factory=list)
+    filters: Filters | None = None
+    page_home: str | None = None
+    said: str | None = None  # the user's own words in this chat; None skips the checks that need them
+
+    def home(self, text: str) -> Home:
+        """The home someone means: an id, an address, a position in the last list, or the open page."""
+        text = str(text).strip()
+        if found := self.catalog.find(text):
+            return found
+        words = text.lower()
+        if self.page_home and re.fullmatch(r"(?:this|it|the|current|open|page|home|house|one|listing| )+", words):
+            return self.catalog.find(self.page_home)
+        order = ["first", "second", "third", "fourth", "fifth", "sixth"]
+        spot = next((i for i, word in enumerate(order) if word in words), None)
+        if spot is None and re.fullmatch(r"#?[1-6]", words):
+            spot = int(words.strip("#")) - 1
+        if spot is not None and spot < len(self.shown):
+            return self.catalog.find(self.shown[spot])
+        raise ToolError(f'No home matches "{text}". Use an id such as PL-101 from an earlier result.')
+
+    def area(self, text: str) -> tuple[str, str | None]:
+        """An area we have, and a note when the name given had to be mapped to the closest one."""
+        if name := self.catalog.area(text):
+            return name, None
+        spot = self.maps.locate(text)
+        if spot:
+            closest = min(self.maps.areas, key=lambda a: crow_miles(a, spot))
+            if crow_miles(closest, spot) < 6:
+                return closest.name, f"{text} is closest to our {closest.name} area."
+        raise ToolError(f'No homes in "{text}". Areas covered: {", ".join(self.catalog.area_names)}.')
+
+    def spot(self, text: str) -> Spot:
+        """A saved place, home, area or landmark."""
+        for place in self.profile.places:
+            if place.name.lower() == text.lower().removeprefix("my ").strip():
+                return Spot(place.name, place.lat, place.lon)
+        if spot := self.maps.locate(text):
+            return spot
+        try:
+            home = self.home(text)
+        except ToolError:
+            raise ToolError(
+                f'I can\'t place "{text}" on the map. Ask the user for a landmark or a neighborhood close to it.'
+            ) from None
+        return Spot(home.address, home.lat, home.lon)
+
+    def priorities(self) -> decide.Priorities:
+        p = self.profile
+        return decide.Priorities(
+            places=tuple(decide.Place(x.name, x.lat, x.lon, x.trips) for x in p.places),
+            hour_value=p.hour_value,
+            wishes=tuple(p.wishes),
+            monthly_limit=p.monthly_limit,
+        )
+
+    def assumptions(self, **changes) -> money.Assumptions:
+        base = {"down_payment": self.profile.down_payment}
+        return money.Assumptions(**(base | {k: v for k, v in changes.items() if v is not None}))
+
+
+# Small local models write numbers and lists loosely, so arguments are cleaned before validation.
+def _number(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    text = value.lower().replace(",", "").replace("$", "").strip()
+    if text in ("", "null", "none", "any"):
+        return None
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(k|m|million|%|percent)?\+?", text)
+    if not match:
+        return value
+    return float(match[1]) * {"k": 1e3, "m": 1e6, "million": 1e6}.get(match[2] or "", 1)
+
+
+def _whole(value: Any) -> Any:
+    value = _number(value)
+    return round(value) if isinstance(value, float) else value
+
+
+def _listing(value: Any) -> Any:
+    if value is None or value == "":
+        return []
+    if isinstance(value, str):
+        return [part.strip() for part in re.split(r",|;| and ", value) if part.strip()]
+    return [str(part) for part in value] if isinstance(value, list) else value
+
+
+_FEATURE_WORDS = {
+    "office": "home office", "study": "home office", "laundry": "in-unit laundry", "washer": "in-unit laundry",
+    "washer/dryer": "in-unit laundry", "ev charging": "EV charger", "ev": "EV charger", "solar": "solar panels",
+    "backyard": "yard", "fenced yard": "yard", "garden": "yard", "swimming pool": "pool", "parking": "garage",
+    "wheelchair accessible": "step-free entry", "accessible": "step-free entry", "step free entry": "step-free entry",
+    "no steps": "step-free entry", "pet friendly": "pets allowed", "pet-friendly": "pets allowed",
+    "pets": "pets allowed", "dogs allowed": "pets allowed", "guest room": "guest suite",
+    "renovated kitchen": "updated kitchen", "modern kitchen": "updated kitchen", "new kitchen": "updated kitchen",
+    "bright": "natural light", "patio": "balcony",
+}  # fmt: skip
+
+
+def _features(value: Any) -> Any:
+    known = {name.lower(): name for name in FEATURES}
+    return [known.get(v.lower()) or _FEATURE_WORDS.get(v.lower(), v) for v in _listing(value) or []]
+
+
+Whole = Annotated[int | None, BeforeValidator(_whole)]
+Number = Annotated[float | None, BeforeValidator(_number)]
+Words = Annotated[list[str], BeforeValidator(_listing)]
+Features = Annotated[list[str], BeforeValidator(_features)]
+
+
+class Args(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+
+class FilterArgs(Args):
+    deal: Literal["sale", "rent"] | None = Field(None, description="sale to buy, rent to rent")
+    price_max: Whole = Field(None, description="highest price in dollars; per month for rentals")
+    price_min: Whole = Field(None, description="lowest price in dollars")
+    beds_min: Whole = Field(None, description="at least this many bedrooms")
+    baths_min: Number = Field(None, description="at least this many bathrooms")
+    sqft_min: Whole = Field(None, description="at least this many square feet")
+    year_min: Whole = Field(None, description="built in this year or later")
+    kinds: Words = Field(
+        default_factory=list, description=f"only when the user names a type; any of: {', '.join(KINDS)}"
+    )
+    areas: Words = Field(default_factory=list, description="neighborhoods, towns or ZIP codes")
+    features: Features = Field(default_factory=list, description=f"must have; any of: {', '.join(FEATURES)}")
+
+
+class FindHomes(FilterArgs):
+    near: str | None = Field(None, description="a place the homes should be close to")
+    max_minutes: Whole = Field(None, description="longest drive to `near`, in minutes")
+    sort: str | None = Field(None, description=f"one of: {', '.join(SORTS)}")
+
+
+def _filters(desk: Desk, args: FilterArgs, sort: str | None = None) -> tuple[Filters, list[str]]:
+    notes, areas, kinds, features = [], [], [], []
+    for text in args.areas:
+        if text.lower() in ("austin", "austin tx", "austin, tx", "any", "all"):
+            continue
+        name, note = desk.area(text)
+        areas.append(name)
+        notes += [note] if note else []
+    for kind in args.kinds:
+        word = kind.lower().removesuffix("s")
+        word = {"home": "", "flat": "apartment", "single-family": "house", "single family home": "house"}.get(
+            word, word
+        )
+        if word in KINDS:
+            kinds.append(word)
+    for feature in args.features:
+        if feature in FEATURES:
+            features.append(feature)
+        else:
+            notes.append(f'"{feature}" is not something the listings record, so it was not used.')
+    deal = args.deal
+    if deal is None:
+        cheap = args.price_max is not None and args.price_max < 15_000
+        deal = "rent" if cheap or kinds == ["apartment"] else desk.filters.deal if desk.filters else "sale"
+    filters = Filters(
+        deal=deal, price_min=args.price_min or None, price_max=args.price_max or None, beds_min=args.beds_min or None,
+        baths_min=args.baths_min or None, sqft_min=args.sqft_min or None, year_min=args.year_min or None,
+        kinds=tuple(dict.fromkeys(kinds)), areas=tuple(dict.fromkeys(areas)), features=tuple(dict.fromkeys(features)),
+        sort=sort if sort in SORTS else "newest",
+    )  # fmt: skip
+    return filters, notes
+
+
+def _homes_block(title: str, homes: list[Home], total: int | None = None, **extra) -> dict:
+    return {
+        "type": "homes",
+        "title": title,
+        "total": total or len(homes),
+        "homes": [h.as_dict() for h in homes],
+        **extra,
+    }
+
+
+def find_homes(desk: Desk, args: FindHomes) -> Result:
+    filters, notes = _filters(desk, args, args.sort)
+    hits = desk.catalog.search(filters)
+    label, minutes = filters.describe(), {}
+    if args.near:
+        target = desk.spot(args.near)
+        minutes = {h.id: estimate(Spot(h.address, h.lat, h.lon), target).minutes for h in hits}
+        if args.max_minutes:
+            hits = [h for h in hits if minutes[h.id] <= args.max_minutes]
+            label += f", within {args.max_minutes} minutes of {target.name}"
+        else:
+            label += f", closest to {target.name}"
+        hits.sort(key=lambda h: minutes[h.id])
+    desk.filters = filters
+    if not hits:
+        ideas = desk.catalog.nearest_misses(filters)
+        tips = "; ".join(f"{label}: {count} homes" for label, count in ideas)
+        text = f"No homes match: {label}. " + (f"Changing one thing would help: {tips}." if tips else "")
+        return Result("\n".join([text, *notes]), {"type": "empty", "title": label, "ideas": [t for t, _ in ideas]})
+    top = hits[:SHOWN]
+    desk.shown = [h.id for h in top]
+    lines = [f"{h.line()}" + (f"; {minutes[h.id]} min drive" if minutes else "") for h in top]
+    text = f"{len(hits)} homes match ({label}). Showing {len(top)}:\n" + "\n".join(lines)
+    block = _homes_block(
+        label, top, len(hits), filters=filters.as_dict(), minutes=minutes and {i: minutes[i] for i in desk.shown}
+    )
+    return Result("\n".join([text, *notes]), block)
+
+
+class OneHome(Args):
+    home: str = Field(description="home id such as PL-101, or its address")
+
+
+def show_home(desk: Desk, args: OneHome) -> Result:
+    home = desk.home(args.home)
+    scored = decide.score(home, desk.priorities(), desk.assumptions(), desk.maps)
+    parts = ", ".join(f"{name} ${value:,}" for name, value in scored.parts.items())
+    text = f"{home.line()}; listed {home.days_listed} days ago"
+    if home.previous_price:
+        text += f"; price was ${home.previous_price:,}"
+    text += f".\n{home.description}\nFull monthly cost ${scored.monthly:,}: {parts}."
+    text += "".join(f"\n{t['minutes']} min drive to {t['place']}." for t in scored.travel)
+    desk.shown = [home.id]
+    return Result(
+        text, {"type": "home", "home": home.as_dict(), "cost": _cost_dict(scored.parts), "travel": scored.travel}
+    )
+
+
+def similar_homes(desk: Desk, args: OneHome) -> Result:
+    home = desk.home(args.home)
+    found = desk.catalog.similar(home)
+    desk.shown = [h.id for h in found]
+    text = f"Most similar to {home.line()}:\n" + "\n".join(h.line() for h in found)
+    return Result(text, _homes_block(f"Similar to {home.address}", found))
+
+
+class CompareHomes(Args):
+    homes: Words = Field(description="two to four home ids")
+
+
+def compare_homes(desk: Desk, args: CompareHomes) -> Result:
+    homes = list({h.id: h for h in map(desk.home, args.homes)}.values())
+    if not 2 <= len(homes) <= 4:
+        raise ToolError("Comparing needs two to four different homes.")
+    want = desk.priorities()
+    scored = decide.rank(homes, want, desk.assumptions(), desk.maps)
+    desk.shown = [h.id for h in homes]
+    lines = [f"{s.home.line()}; full cost ${s.monthly:,} a month" + (f", {s.hours:g} hours of travel a month" if want.places else "")
+             for s in scored]  # fmt: skip
+    trades = [decide.trade_off(scored[0], other) for other in scored[1:]]
+    text = (
+        f"Best first for this user, by cost and time:\n{chr(10).join(lines)}\nCompared with {scored[0].home.address}: "
+        + " ".join(trades)
+    )
+    order = {h.id: i for i, h in enumerate(homes)}
+    block = {
+        "type": "comparison",
+        "best": scored[0].home.id,
+        "homes": [s.as_dict() for s in sorted(scored, key=lambda s: order[s.home.id])],
+        "trade_offs": trades,
+    }
+    return Result(text, block)
+
+
+class RankHomes(FilterArgs):
+    homes: Words = Field(default_factory=list, description="ids to rank; leave empty to rank every match")
+    hour_value: Number = Field(None, description="what if: dollars an hour of the user's time is worth")
+    down_payment: Whole = Field(None, description="what if: down payment in dollars")
+    rate: Number = Field(None, description="what if: mortgage rate in percent")
+    trips: Number = Field(None, description="what if: round trips a week to every saved place, such as office days")
+
+
+def rank_homes(desk: Desk, args: RankHomes) -> Result:
+    notes: list[str] = []
+    if args.homes:
+        pool, label = list({h.id: h for h in map(desk.home, args.homes)}.values()), "the homes chosen"
+    else:
+        given = args.model_dump(exclude={"homes", "hour_value", "down_payment", "rate", "trips"}, exclude_defaults=True)
+        changing = any(v is not None for v in (args.hour_value, args.down_payment, args.rate, args.trips))
+        if not given and changing and desk.shown:
+            pool, label = [desk.catalog.find(i) for i in desk.shown], "the homes shown last"
+        elif not given and desk.filters:
+            pool, label = desk.catalog.search(desk.filters), desk.filters.describe()
+        else:
+            filters, notes = _filters(desk, args)
+            pool, label, desk.filters = desk.catalog.search(filters), filters.describe(), filters
+    if not pool:
+        raise ToolError(f"No homes match: {label}. Loosen a condition.")
+    ranking = build_ranking(desk, pool, args.hour_value, args.down_payment, args.rate, args.trips)
+    top = ranking["scored"]
+    desk.shown = [s.home.id for s in top]
+    lines = []
+    for i, s in enumerate(top, 1):
+        line = (
+            f"{i}. {s.home.id} {s.home.address}, {s.home.area}, {s.home.price_text}: full cost ${s.monthly:,} a month"
+        )
+        if s.travel:
+            line += f", {s.hours:g} hours of travel a month"
+        line += f"; missing {', '.join(s.missing)}" if s.missing else ""
+        line += f"; ${s.over_limit:,} over the monthly limit" if s.over_limit else ""
+        line += f" [{', '.join(s.badges)}]" if s.badges else ""
+        lines.append(line)
+    text = f"Ranked {len(pool)} homes ({label}) by monthly cost plus the value of travel time. Best first:\n"
+    text += "\n".join(lines)
+    if len(top) > 1:
+        text += "\nCompared with number 1: " + " ".join(ranking["block"]["trade_offs"][:3])
+    if tip := ranking["block"]["tipping_point"]:
+        text += f"\nNumber 2 becomes best if an hour is worth {'more' if tip['direction'] == 'above' else 'less'} than ${tip['hour_value']}."
+    if ranking["block"]["changes"]:
+        text += "\n" + ranking["block"]["changes"]
+    if not desk.profile.places:
+        notes.append("No regular places saved, so travel is not counted. Ask where the user goes most weeks.")
+    return Result("\n".join([text, *notes]), ranking["block"], [_rate_source()] if top[0].home.deal == "sale" else [])
+
+
+def build_ranking(desk: Desk, pool: list[Home], hour_value=None, down_payment=None, rate=None, trips=None) -> dict:
+    """The ranking behind both the tool and the API's sliders."""
+    base, base_money = desk.priorities(), desk.assumptions()
+    want = base if hour_value is None else replace(base, hour_value=hour_value)
+    if trips is not None:
+        want = replace(want, places=tuple(replace(p, trips=trips) for p in want.places))
+    assumed = desk.assumptions(down_payment=down_payment, rate=rate)
+    quick = desk.maps if not desk.maps.live else Maps(live=False)
+    ranked = decide.rank(pool, want, assumed, quick)
+    if desk.maps.live:  # Real routes only for the homes that will be shown.
+        ranked = decide.rank([s.home for s in ranked[:SHOWN]], want, assumed, desk.maps)
+    top = decide.rank([s.home for s in ranked[:SHOWN]], want, assumed, desk.maps)
+    changes, moved = "", {}
+    if (want, assumed) != (base, base_money):
+        before = decide.rank([s.home for s in top], base, base_money, desk.maps)
+        moved = decide.moves(before, top)
+        changes = (
+            f"With this change the best home is still {top[0].home.address}."
+            if before[0].home.id == top[0].home.id
+            else f"With this change {top[0].home.address} overtakes {before[0].home.address}."
+        )
+    block = {
+        "type": "ranking",
+        "considered": len(pool),
+        "homes": [s.as_dict() for s in top],
+        "moved": moved,
+        "changes": changes,
+        "trade_offs": [decide.trade_off(top[0], s) for s in top[1:]],
+        "tipping_point": decide.tipping_point(top[0], top[1], want) if len(top) > 1 else None,
+        "settings": {
+            "hour_value": want.hour_value,
+            "wishes": list(want.wishes),
+            "monthly_limit": want.monthly_limit,
+            "places": [{"name": p.name, "trips": p.trips} for p in want.places],
+            "rate": assumed.rate,
+            "down_payment": assumed.down_payment,
+            "down_percent": assumed.down_percent,
+        },
+        "notes": assumed.notes(top[0].home.deal) if top else [],
+    }
+    return {"scored": top, "block": block}
+
+
+class MonthlyCost(Args):
+    home: str | None = Field(None, description="home id; leave out when a price is given")
+    price: Whole = Field(None, description="price in dollars, when there is no specific home")
+    down_payment: Number = Field(None, description="dollars, or a percentage when 100 or less")
+    rate: Number = Field(None, description="mortgage rate in percent; leave out for today's average")
+    years: Whole = Field(None, description="30 or 15")
+
+
+def _cost_dict(parts: dict[str, int]) -> dict:
+    return {"total": sum(parts.values()), "parts": [{"name": k, "amount": v} for k, v in parts.items()]}
+
+
+def _rate_source() -> dict:
+    rates = money.current_rates()
+    return {"label": f"{rates['source']}, {rates['as_of']}", "url": rates["url"]}
+
+
+def monthly_cost(desk: Desk, args: MonthlyCost) -> Result:
+    home = desk.home(args.home) if args.home else None
+    if home is None and not args.price:
+        if not desk.page_home:
+            raise ToolError("Ask which home or what price.")
+        home = desk.catalog.find(desk.page_home)
+    years = args.years if args.years in (10, 15, 20, 30) else 30
+    price = home.price if home else args.price
+    rate = args.rate if args.rate else money.current_rates()["rates"]["15" if years <= 15 else "30"]
+    down = args.down_payment
+    if down is not None and down <= 100:
+        down = price * down / 100
+    assumed = desk.assumptions(rate=rate, years=years, down_payment=None if down is None else round(down))
+    if home:
+        parts, title = money.housing_cost(home, assumed), home.address
+        desk.shown = [home.id]
+    else:
+        parts = {k: round(v) for k, v in money.ownership_cost(price, assumed, assumed.upkeep_house).items()}
+        title = f"A ${price:,} home"
+    total = sum(parts.values())
+    block = {"type": "cost", "title": title, "home": home.id if home else None, "cost": _cost_dict(parts)}
+    listed = ", ".join(f"{k} ${v:,}" for k, v in parts.items())
+    if home and home.deal == "rent":
+        return Result(f"{title}: ${total:,} a month in all: {listed}.", block | {"notes": assumed.notes("rent")})
+    paid = round(money.down_payment(price, assumed))
+    block |= {
+        "price": price,
+        "down_payment": paid,
+        "loan": price - paid,
+        "rate": rate,
+        "years": years,
+        "notes": assumed.notes(),
+    }
+    text = (
+        f"{title}, price ${price:,}: ${total:,} a month in all: {listed}. That assumes ${paid:,} down"
+        f" ({paid / price:.0%}), a ${price - paid:,} loan at {rate:g}% for {years} years."
+        " Tax, insurance, upkeep and utilities are estimates."
+    )
+    return Result(text, block, [_rate_source()])
+
+
+class Affordability(Args):
+    income: Whole = Field(None, description="yearly household income before tax, in dollars")
+    monthly_debts: Whole = Field(None, description="monthly debt payments in dollars; 0 if none")
+    savings: Whole = Field(None, description="cash for down payment and closing, in dollars")
+
+
+def _was_said(value: float, said: str) -> bool:
+    """Whether the user gave this number. Models fill in missing finances with invented ones."""
+    if value == 0:
+        return bool(re.search(r"\b(?:no|zero|0|any|without|none|debt[- ]free)\b", said, re.I))
+    return any(abs(value - known * scale) <= 0.01 * value for known in guard.numbers(said) for scale in (1, 12, 1000))
+
+
+def affordability(desk: Desk, args: Affordability) -> Result:
+    if desk.said is not None:
+        invented = {
+            name: None
+            for name, value in args.model_dump().items()
+            if value is not None and not _was_said(value, desk.said)
+        }
+        args = args.model_copy(update=invented)
+    values = {name: getattr(args, name) if getattr(args, name) is not None else getattr(desk.profile, name)
+              for name in ("income", "monthly_debts", "savings")}  # fmt: skip
+    asks = {
+        "income": "yearly income before tax",
+        "monthly_debts": "monthly debt payments",
+        "savings": "savings for the purchase",
+    }
+    if missing := [asks[name] for name, value in values.items() if value is None]:
+        raise ToolError(f"Ask the user for: {', '.join(missing)}. Do not guess.")
+    found = money.affordability(values["income"], values["monthly_debts"], values["savings"], desk.assumptions())
+    block = {"type": "affordability", **values, **vars(found), "notes": desk.assumptions().notes()}
+    if not found.comfortable_price:
+        return Result(
+            "With these figures no purchase fits common lending guidelines. Renting may fit better for now.", block
+        )
+    text = (
+        f"Comfortable price up to ${found.comfortable_price:,}, about ${found.comfortable_payment:,} a month for the loan,"
+        f" property tax and insurance (28% of income, 36% with debts). Upper limit ${found.stretch_price:,}, about"
+        f" ${found.stretch_payment:,} a month (31% and 43%). At the comfortable price, cash needed is ${found.cash_needed:,}:"
+        f" ${found.down_payment:,} down plus 3% closing costs. The main limit is {found.limit}."
+        " This is a guideline, not a loan offer."
+    )
+    return Result(text, block, [_rate_source()])
+
+
+class NoArgs(Args):
+    pass
+
+
+def mortgage_rates(desk: Desk, args: NoArgs) -> Result:
+    data = money.current_rates()
+    now, before = data["rates"], data["year_ago"]
+    text = (
+        f"National averages for the week of {data['as_of']}: {now['30']}% for 30 years fixed, {now['15']}% for 15 years"
+        f" fixed. A year earlier: {before['30']}% and {before['15']}%. A lender's offer depends on credit, down payment and points."
+    )
+    return Result(text, {"type": "rates", **{k: data[k] for k in ("as_of", "rates", "year_ago")}}, [_rate_source()])
+
+
+class TravelTimes(Args):
+    homes: Words = Field(default_factory=list, description="home ids")
+    to: str | None = Field(None, description="destination; leave out to use the user's saved places")
+
+
+def travel_times(desk: Desk, args: TravelTimes) -> Result:
+    refs = args.homes or ([desk.page_home] if desk.page_home else desk.shown)
+    homes = list({h.id: h for h in map(desk.home, refs[:SHOWN])}.values())
+    if not homes:
+        raise ToolError("Ask which home to measure from.")
+    if args.to:
+        spot = desk.spot(args.to)
+        known = {p.name: p.trips for p in desk.profile.places}
+        places = (decide.Place(spot.name, spot.lat, spot.lon, known.get(spot.name, 5)),)
+    else:
+        places = desk.priorities().places
+    if not places:
+        raise ToolError("Ask where the user wants to travel to.")
+    rows = [{"home": h.as_dict(), "travel": decide.travel_for(h, places, desk.maps)} for h in homes]
+    desk.shown = [h.id for h in homes]
+    lines = [f"{r['home']['address']} ({r['home']['id']}) to {t['place']}: {t['minutes']} min, {t['miles']} miles"
+             for r in rows for t in r["travel"]]  # fmt: skip
+    kind = "Estimated" if any(t["estimated"] for r in rows for t in r["travel"]) else "Typical"
+    text = f"{kind} weekday drive, one way:\n" + "\n".join(lines)
+    return Result(text, {"type": "travel", "rows": rows}, [MAP_SOURCE])
+
+
+class Nearby(Args):
+    around: str = Field(description="home id, area or landmark")
+    kind: str = Field(description=f"one of: {', '.join(NEARBY_KINDS)}")
+
+
+def nearby(desk: Desk, args: Nearby) -> Result:
+    words = args.kind.lower().strip()
+    kind = next((k for k in NEARBY_KINDS if words in (k, k + "s")), None)
+    kind = kind or {"groceries": "grocery", "supermarket": "grocery", "grocery store": "grocery", "grocery stores": "grocery",
+                    "coffee": "cafe", "coffee shop": "cafe", "coffee shops": "cafe", "train": "transit", "station": "transit",
+                    "daycare": "childcare", "libraries": "library", "pharmacies": "pharmacy", "dog": "dog park"}.get(words)  # fmt: skip
+    if kind is None:
+        raise ToolError(f'"{args.kind}" is not covered. Kinds available: {", ".join(NEARBY_KINDS)}.')
+    try:
+        home = desk.home(args.around)
+        spot = Spot(home.address, home.lat, home.lon)
+        desk.shown = [home.id]
+    except ToolError:
+        spot = desk.spot(args.around)
+    found = desk.maps.nearby(spot, kind)
+    text = f"Closest for {kind} to {spot.name}, straight-line miles: " + "; ".join(f"{p.name} {m}" for p, m in found)
+    block = {
+        "type": "nearby", "kind": kind, "around": vars(spot),
+        "places": [{"name": p.name, "lat": p.lat, "lon": p.lon, "miles": m} for p, m in found],
+    }  # fmt: skip
+    return Result(text, block, [MAP_SOURCE])
+
+
+class AreaFacts(Args):
+    areas: Words = Field(default_factory=list, description="one to four areas; leave empty for metro Austin only")
+
+
+def area_facts(desk: Desk, args: AreaFacts) -> Result:
+    data = load_json("areas.json")
+    figures = {a["name"]: a for a in data["areas"]}
+    names = [desk.area(t)[0] for t in args.areas if t.lower() not in ("austin", "metro austin", "austin, tx")][:4]
+    rows = []
+    for name in dict.fromkeys(names):
+        homes = [h.price for h in desk.catalog.homes if h.area == name and h.deal == "sale"]
+        figure = figures[name]
+        rows.append({
+            "name": name, "zip": figure["zip"], "median_home_value": int(figure["median_home_value"]),
+            "median_rent": int(figure["median_rent"]), "median_year_built": int(figure["median_year_built"]),
+            "homes_for_sale": len(homes),
+        })  # fmt: skip
+    points = data["price_index"]["points"]
+    latest, year_ago, five_ago = points[-1], points[-5], points[-21]
+    change = {
+        "year": round((latest[1] / year_ago[1] - 1) * 100, 1),
+        "five_years": round((latest[1] / five_ago[1] - 1) * 100, 1),
+    }
+    lines = [f"{r['name']} ({r['zip']}): median home value ${r['median_home_value']:,}, median rent ${r['median_rent']:,},"
+             f" median year built {r['median_year_built']}, {r['homes_for_sale']} homes for sale here" for r in rows]  # fmt: skip
+    lines.append(
+        f"Metro Austin house prices, quarter starting {latest[0]}: {_change(change['year'])} on a year earlier,"
+        f" {_change(change['five_years'])} on five years earlier. Past figures, not a forecast."
+    )
+    sources = [{"label": data["price_index"]["source"], "url": data["price_index"]["url"]}]
+    if rows:
+        sources.insert(0, {"label": data["source"], "url": data["url"]})
+    return Result(
+        "\n".join(lines), {"type": "area", "areas": rows, "price_index": points[-24:], "change": change}, sources
+    )
+
+
+def _change(percent: float) -> str:
+    return f"{'up' if percent >= 0 else 'down'} {abs(percent)}%"
+
+
+class AddPlace(Args):
+    name: str = Field(description="short name, such as Work or Gym")
+    where: str = Field(description="the landmark, area or address")
+    trips: Number = Field(None, description="round trips a week; 5 for a full-time job")
+
+
+def add_place(desk: Desk, args: AddPlace) -> Result:
+    spot = desk.spot(args.where)
+    trips = 5 if args.trips is None else max(0, min(21, args.trips))
+    entry = PlaceEntry(
+        name=args.name.strip()[:60] or spot.name, where=spot.name, lat=spot.lat, lon=spot.lon, trips=trips
+    )
+    others = [p for p in desk.profile.places if p.name.lower() != entry.name.lower()]
+    if len(others) >= MAX_PLACES:
+        raise ToolError(
+            f"There are already {MAX_PLACES} places: {', '.join(p.name for p in others)}. Ask which to remove."
+        )
+    desk.profile.places = [*others, entry]
+    return Result(
+        f"Added {entry.name} at {spot.name}, {trips:g} round trips a week. Rankings now count it.", _profile_block(desk)
+    )
+
+
+class RemovePlace(Args):
+    name: str = Field(description="name of the saved place")
+
+
+def remove_place(desk: Desk, args: RemovePlace) -> Result:
+    left = [p for p in desk.profile.places if p.name.lower() != args.name.lower()]
+    if len(left) == len(desk.profile.places):
+        raise ToolError(f"No saved place called {args.name}. Saved: {', '.join(p.name for p in left) or 'none'}.")
+    desk.profile.places = left
+    return Result(f"Removed {args.name}.", _profile_block(desk))
+
+
+class SetPriorities(Args):
+    hour_value: Number = Field(None, description="dollars an hour of travel is worth to the user")
+    wishes: Features | None = Field(None, description=f"nice to have, not required; any of: {', '.join(FEATURES)}")
+    monthly_limit: Whole = Field(None, description="most the user wants to spend a month, all in")
+    down_payment: Whole = Field(None, description="planned down payment in dollars")
+
+
+def set_priorities(desk: Desk, args: SetPriorities) -> Result:
+    changes = {k: v for k, v in args.model_dump().items() if v is not None}
+    unknown = []
+    if wishes := changes.get("wishes"):
+        unknown = [w for w in wishes if w not in FEATURES]
+        changes["wishes"] = [w for w in dict.fromkeys(wishes) if w in FEATURES]
+    if not any(v or v == 0 for v in changes.values()):
+        raise ToolError("Nothing to change. " + (f"Not recorded in listings: {', '.join(unknown)}." if unknown else ""))
+    desk.profile = Profile(**(desk.profile.model_dump() | changes))
+    text = "Updated: " + "; ".join(f"{k.replace('_', ' ')} {', '.join(v) if isinstance(v, list) else f'{v:,g}' if v < 1000 else f'${v:,}'}"
+                                   for k, v in changes.items())  # fmt: skip
+    return Result(text + ". Rankings now use this.", _profile_block(desk))
+
+
+def _profile_block(desk: Desk) -> dict:
+    return {"type": "profile", "profile": desk.profile.model_dump()}
+
+
+class SaveHome(Args):
+    home: str = Field(description="home id")
+    saved: bool = Field(True, description="false to take it off the saved list")
+
+
+def save_home(desk: Desk, args: SaveHome) -> Result:
+    home = desk.home(args.home)
+    if args.saved and home.id not in desk.saved:
+        desk.saved.append(home.id)
+    elif not args.saved and home.id in desk.saved:
+        desk.saved.remove(home.id)
+    text = f"{'Saved' if args.saved else 'Removed from saved homes:'} {home.address} ({home.id}). Saved homes now: {len(desk.saved)}."
+    return Result(text, {"type": "saved", "home": home.as_dict(), "saved": args.saved})
+
+
+def list_saved(desk: Desk, args: NoArgs) -> Result:
+    homes = [h for h in map(desk.catalog.find, desk.saved) if h]
+    if not homes:
+        return Result("No homes saved yet.")
+    desk.shown = [h.id for h in homes]
+    return Result("Saved homes:\n" + "\n".join(h.line() for h in homes), _homes_block("Saved homes", homes))
+
+
+class Decline(Args):
+    topic: Literal[tuple(guard.REPLIES)] = Field(description="why it can't be answered")
+
+
+def decline(desk: Desk, args: Decline) -> Result:
+    return Result(guard.REPLIES[args.topic], final=True)
+
+
+@dataclass(frozen=True)
+class Tool:
+    run: Callable[[Desk, Any], Result]
+    args: type[Args]
+    about: str
+    doing: str  # shown while it runs
+
+
+TOOLS = {
+    "find_homes": Tool(find_homes, FindHomes, "Search homes for sale or rent by price, size, area, features or closeness to a place.", "Searching homes"),
+    "show_home": Tool(show_home, OneHome, "Everything about one home, with its full monthly cost.", "Opening the home"),
+    "similar_homes": Tool(similar_homes, OneHome, "Homes most like a given one.", "Looking for similar homes"),
+    "compare_homes": Tool(compare_homes, CompareHomes, "Compare two to four specific homes side by side.", "Comparing homes"),
+    "rank_homes": Tool(rank_homes, RankHomes, "Rank homes from best to worst for this user, by full monthly cost and travel time. Use it for best, which should I pick, trade-offs, worth it, and what-if questions.", "Weighing cost against time"),
+    "monthly_cost": Tool(monthly_cost, MonthlyCost, "Monthly cost or mortgage payment of a home or a price.", "Working out the monthly cost"),
+    "affordability": Tool(affordability, Affordability, "How much home someone can afford, from income, debts and savings.", "Working out what fits"),
+    "mortgage_rates": Tool(mortgage_rates, NoArgs, "Current average mortgage rates.", "Checking rates"),
+    "travel_times": Tool(travel_times, TravelTimes, "Drive time from homes to a place, or to the user's saved places.", "Measuring drive times"),
+    "nearby": Tool(nearby, Nearby, "Closest shops, parks, schools and other places to a home or area.", "Looking around the area"),
+    "area_facts": Tool(area_facts, AreaFacts, "Home values, rents and price trends for areas or metro Austin.", "Reading area figures"),
+    "add_place": Tool(add_place, AddPlace, "Remember somewhere the user goes regularly, such as work, so rankings count the trip.", "Adding your place"),
+    "remove_place": Tool(remove_place, RemovePlace, "Forget a saved place.", "Removing the place"),
+    "set_priorities": Tool(set_priorities, SetPriorities, "Remember nice-to-haves, a monthly limit, the down payment or what an hour is worth.", "Updating your priorities"),
+    "save_home": Tool(save_home, SaveHome, "Save a home to the user's list, or take it off.", "Updating saved homes"),
+    "list_saved": Tool(list_saved, NoArgs, "The homes the user saved.", "Opening saved homes"),
+    "decline": Tool(decline, Decline, "Use instead of answering when a message is about legal, tax or investment advice, what a home is worth, school ratings, safety, who lives in an area, contacting an agent, selling a home, places outside the Austin area, or anything that isn't about finding a home.", "Thinking"),
+}  # fmt: skip
+
+
+def _schema(args: type[Args]) -> dict:
+    """A compact JSON schema: small models do better without nulls, defaults and titles."""
+    properties = {}
+    raw = args.model_json_schema()
+    for name, spec in raw.get("properties", {}).items():
+        core = next((o for o in spec.get("anyOf", []) if o.get("type") != "null"), spec)
+        clean = {k: core[k] for k in ("type", "enum", "items") if k in core}
+        properties[name] = clean | {"description": spec.get("description", "")}
+    return {"type": "object", "properties": properties, "required": raw.get("required", [])}
+
+
+def specs() -> list[dict]:
+    return [{"type": "function", "function": {"name": name, "description": tool.about, "parameters": _schema(tool.args)}}
+            for name, tool in TOOLS.items()]  # fmt: skip
+
+
+def run(desk: Desk, name: str, arguments: dict) -> Result:
+    """Run one call. Mistakes come back as text the model can act on."""
+    tool = TOOLS.get(name)
+    if tool is None:
+        return Result(f"There is no tool called {name}.")
+    try:
+        return tool.run(desk, tool.args(**arguments))
+    except ValidationError as error:
+        problems = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors())
+        return Result(f"The arguments were not usable: {problems}.")
+    except ToolError as error:
+        return Result(str(error))

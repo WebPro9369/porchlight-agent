@@ -1,0 +1,121 @@
+import pytest
+
+from porchlight import tools
+
+
+def test_loose_arguments_are_understood(desk):
+    result = tools.run(
+        desk,
+        "find_homes",
+        {"price_max": "$650k", "beds_min": "3+", "features": "backyard, garage", "kinds": ["houses"], "areas": []},
+    )
+    assert result.block["type"] == "homes"
+    assert result.block["filters"] == {"deal": "sale", "price_max": 650_000, "beds_min": 3, "kinds": ["house"], "features": ["yard", "garage"], "sort": "newest"}  # fmt: skip
+
+
+def test_a_small_budget_means_rent(desk):
+    tools.run(desk, "find_homes", {"price_max": 2000})
+    assert desk.filters.deal == "rent"
+
+
+def test_near_filters_by_drive(desk):
+    result = tools.run(desk, "find_homes", {"near": "UT", "max_minutes": 15})
+    minutes = list(result.block["minutes"].values())
+    assert minutes == sorted(minutes) and max(minutes) <= 15
+
+
+def test_unknown_area_lists_what_is_covered(desk):
+    assert "Areas covered" in tools.run(desk, "find_homes", {"areas": ["Dallas"]}).text
+
+
+def test_a_landmark_maps_to_the_closest_area(desk):
+    result = tools.run(desk, "find_homes", {"areas": ["Zilker Park"]})
+    assert "South Lamar" in result.text
+
+
+def test_no_match_suggests_changes(desk):
+    result = tools.run(desk, "find_homes", {"price_max": 250_000, "beds_min": 5, "features": ["pool"], "deal": "sale"})
+    assert result.block["type"] == "empty"
+
+
+@pytest.mark.parametrize("reference", ["first", "1", "the first one"])
+def test_positions_refer_to_the_last_list(desk, reference):
+    tools.run(desk, "find_homes", {})
+    first = desk.shown[0]
+    assert desk.home(reference).id == first
+
+
+def test_this_home_is_the_open_page(desk):
+    desk.page_home = "PL-120"
+    assert tools.run(desk, "show_home", {"home": "this home"}).block["home"]["id"] == "PL-120"
+
+
+def test_compare_needs_two(desk):
+    assert "two to four" in tools.run(desk, "compare_homes", {"homes": ["PL-101", "PL-101"]}).text
+    block = tools.run(desk, "compare_homes", {"homes": "PL-101, PL-102"}).block
+    assert [h["home"]["id"] for h in block["homes"]] == ["PL-101", "PL-102"]
+
+
+def test_ranking_what_if_leaves_the_profile_alone(commuter):
+    tools.run(commuter, "rank_homes", {"beds_min": 3, "price_max": 700_000})
+    shown = list(commuter.shown)
+    result = tools.run(commuter, "rank_homes", {"trips": 1})
+    assert set(commuter.shown) == set(shown)
+    assert result.block["settings"]["places"] == [{"name": "Work", "trips": 1}]
+    assert result.block["changes"]
+    assert commuter.profile.places[0].trips == 5
+
+
+def test_affordability_asks_instead_of_guessing(desk):
+    text = tools.run(desk, "affordability", {"income": "120k"}).text
+    assert "monthly debt payments" in text and "savings" in text
+
+
+def test_places_are_capped_and_replaced(desk):
+    for i in range(5):
+        tools.run(desk, "add_place", {"name": f"Spot {i}", "where": "UT"})
+    assert "already 5" in tools.run(desk, "add_place", {"name": "Sixth", "where": "UT"}).text
+    tools.run(desk, "add_place", {"name": "spot 0", "where": "Mueller", "trips": 2})
+    assert len(desk.profile.places) == 5 and desk.profile.places[-1].trips == 2
+
+
+def test_wishes_use_known_words(desk):
+    tools.run(desk, "set_priorities", {"wishes": ["office", "backyard", "moat"], "hour_value": 45})
+    assert desk.profile.wishes == ["home office", "yard"] and desk.profile.hour_value == 45
+
+
+def test_save_and_unsave(desk):
+    tools.run(desk, "save_home", {"home": "PL-101"})
+    assert desk.saved == ["PL-101"]
+    tools.run(desk, "save_home", {"home": "PL-101", "saved": False})
+    assert desk.saved == []
+
+
+@pytest.mark.parametrize("name", [n for n in tools.TOOLS if n != "decline"])
+def test_no_tool_crashes_on_empty_arguments(desk, name):
+    assert tools.run(desk, name, {}).text
+
+
+def test_unknown_tool_and_bad_arguments(desk):
+    assert "no tool" in tools.run(desk, "fly", {}).text
+    assert "not usable" in tools.run(desk, "find_homes", {"price_max": "cheap"}).text
+
+
+def test_area_figures_leave_people_out(desk):
+    block = tools.run(desk, "area_facts", {"areas": ["Mueller"]}).block
+    assert set(block["areas"][0]) == {"name", "zip", "median_home_value", "median_rent", "median_year_built", "homes_for_sale"}  # fmt: skip
+
+
+def test_invented_finances_are_not_used(desk):
+    desk.said = "How much house can I afford?"
+    text = tools.run(desk, "affordability", {"income": 80_000, "monthly_debts": 1000, "savings": 20_000}).text
+    assert "Ask the user for" in text
+
+
+@pytest.mark.parametrize(
+    "said", ["120k a year, no debts, 80k in savings", "I make $10,000 a month with zero debt and $80,000 saved"]
+)
+def test_stated_finances_are_used(desk, said):
+    desk.said = said
+    result = tools.run(desk, "affordability", {"income": 120_000, "monthly_debts": 0, "savings": 80_000})
+    assert result.block["type"] == "affordability"

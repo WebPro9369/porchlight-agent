@@ -44,6 +44,7 @@ class Desk:
     filters: Filters | None = None
     page_home: str | None = None
     said: str | None = None  # the user's own words in this chat; None skips the checks that need them
+    message: str = ""  # the message being answered
 
     def home(self, text: str) -> Home:
         """The home someone means: an id, an address, a position in the last list, or the open page."""
@@ -175,6 +176,19 @@ class FindHomes(FilterArgs):
     sort: str | None = Field(None, description=f"one of: {', '.join(SORTS)}")
 
 
+_NAMED_KINDS = [
+    (re.compile(r"\bhouses\b|\b(?:a|bed|bedroom) house\b", re.I), ("house", "townhouse")),
+    (re.compile(r"\bcondos?\b", re.I), ("condo",)),
+    (re.compile(r"\btown ?houses?\b", re.I), ("townhouse",)),
+    (re.compile(r"\bapartments?\b", re.I), ("apartment",)),
+]
+
+
+def named_kinds(message: str) -> list[str]:
+    """Types of home the user named. Small models often leave them out of the search."""
+    return [kind for pattern, kinds in _NAMED_KINDS if pattern.search(message) for kind in kinds]
+
+
 def _filters(desk: Desk, args: FilterArgs, sort: str | None = None) -> tuple[Filters, list[str]]:
     notes, areas, kinds, features = [], [], [], []
     for text in args.areas:
@@ -195,6 +209,7 @@ def _filters(desk: Desk, args: FilterArgs, sort: str | None = None) -> tuple[Fil
             features.append(feature)
         else:
             notes.append(f'"{feature}" is not something the listings record, so it was not used.')
+    kinds = kinds or named_kinds(desk.message)
     deal = args.deal
     if deal is None:
         cheap = args.price_max is not None and args.price_max < 15_000

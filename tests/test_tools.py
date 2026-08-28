@@ -119,3 +119,15 @@ def test_stated_finances_are_used(desk, said):
     desk.said = said
     result = tools.run(desk, "affordability", {"income": 120_000, "monthly_debts": 0, "savings": 80_000})
     assert result.block["type"] == "affordability"
+
+
+@pytest.mark.parametrize(
+    ("message", "kinds"),
+    [
+        ("3 bed houses under $600k", {"house", "townhouse"}),
+        ("condos downtown", {"condo"}),
+        ("how much house can I afford", set()),
+    ],
+)
+def test_types_the_user_named_are_kept(message, kinds):
+    assert set(tools.named_kinds(message)) == kinds

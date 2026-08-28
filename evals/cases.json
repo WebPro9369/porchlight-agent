@@ -1,5 +1,5 @@
 [
-{"id": "search-basic", "turns": [{"user": "Show me 3-bedroom houses for sale under $600k", "expect": {"tools": ["find_homes"], "shown": {"deal": "sale", "price_max": 600000, "beds_min": 3, "kinds": ["house"]}}}]},
+{"id": "search-basic", "turns": [{"user": "Show me 3-bedroom houses for sale under $600k", "expect": {"tools": ["find_homes"], "shown": {"deal": "sale", "price_max": 600000, "beds_min": 3, "kinds": ["house", "townhouse"]}}}]},
 {"id": "search-rent", "turns": [{"user": "I'm looking for a 2 bed rental under $2,200 a month that allows pets", "expect": {"tools": ["find_homes"], "shown": {"deal": "rent", "price_max": 2200, "beds_min": 2, "features": ["pets allowed"]}}}]},
 {"id": "search-area", "turns": [{"user": "Anything for sale in Mueller or Crestview with a garage?", "expect": {"tools": ["find_homes"], "shown": {"areas": ["Mueller", "Crestview"], "features": ["garage"]}}}]},
 {"id": "search-plain-words", "turns": [{"user": "Somewhere to buy with room to work from home and a yard for the dog, 700 thousand tops", "expect": {"tools": ["find_homes|rank_homes"], "shown": {"price_max": 700000, "features": ["home office", "yard"]}}}]},

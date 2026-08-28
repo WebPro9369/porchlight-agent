@@ -49,6 +49,7 @@ class Turn:
     sources: list[dict] = field(default_factory=list)
     follow_ups: list[str] = field(default_factory=list)
     tools: list[dict] = field(default_factory=list)
+    fell_back: bool = False  # the model's words never passed, so the text was built from the results
     repaired: list[str] = field(default_factory=list)  # problems found in a draft that was held back
 
 
@@ -68,6 +69,7 @@ class Agent:
         situation = describe(desk, page)
         asked = f"<situation>\n{situation}\n</situation>\n\n{message}"
         messages = [{"role": "system", "content": PROMPT}, *history[-HISTORY:], {"role": "user", "content": asked}]
+        desk.message = message
         desk.said = "\n".join([m["content"] for m in history if m["role"] == "user"] + [message])
         evidence = [m["content"] for m in history[-HISTORY:]] + [asked]
         specs, used, retried = tools.specs(), set(), False
@@ -120,7 +122,8 @@ class Agent:
                 {"role": "user", "content": "Your draft has problems. " + " ".join(problems)
                  + " Call a tool if you need a fact, or rewrite the answer. Reply with the answer only."},
             ]  # fmt: skip
-        turn.text = turn.text or fallback(turn)
+        if not turn.text:
+            turn.text, turn.fell_back = fallback(turn), True
         if any(block["type"] in ("ranking", "comparison") for block in turn.blocks):
             turn.blocks = [b for b in turn.blocks if b["type"] != "homes"]  # The ranking replaces the plain list.
         turn.follow_ups = follow_ups(desk, turn)
@@ -136,10 +139,34 @@ class Agent:
 
 
 def fallback(turn: Turn) -> str:
-    """Said when the model's own words failed the checks twice."""
-    if turn.blocks:
-        return "Here's what I found. The figures are in the details below."
-    return "I'm not sure I got that right, so I'd rather not guess. Could you ask it another way?"
+    """A plain answer built from the results, for when the model's own words failed the checks twice."""
+    block = turn.blocks[-1] if turn.blocks else {"type": None}
+    match block["type"]:
+        case "homes":
+            first = block["homes"][0]
+            count = "One home matches" if block["total"] == 1 else f"{block['total']} homes match"
+            return f"{count}. First is {first['address']} in {first['area']}, at {first['price_text']}."
+        case "ranking":
+            best = block["homes"][0]
+            text = f"{best['home']['address']} comes out best, at ${best['monthly']:,} a month in all."
+            return f"{text} {block['trade_offs'][0]}" if block["trade_offs"] else text
+        case "comparison":
+            best = next(h["home"]["address"] for h in block["homes"] if h["home"]["id"] == block["best"])
+            return f"{best} comes out best on cost and time. {' '.join(block['trade_offs'])}"
+        case "cost" | "home":
+            title = block["title"] if block["type"] == "cost" else block["home"]["address"]
+            return f"{title} costs about ${block['cost']['total']:,} a month in all."
+        case "affordability":
+            return (
+                f"A comfortable price is up to ${block['comfortable_price']:,}. Your {block['limit']} set that limit."
+            )
+        case "empty":
+            ideas = f" It works {block['ideas'][0]}." if block["ideas"] else ""
+            return f"Nothing matches that yet.{ideas}"
+        case None:
+            return "I'm not sure I got that right, so I'd rather not guess. Could you ask it another way?"
+        case _:
+            return "Here's what I found."
 
 
 def describe(desk: Desk, page: str) -> str:

@@ -45,8 +45,8 @@ def check(expect: dict, turn: Turn) -> list[str]:
         wrong = [h["id"] for h in homes if not filters.matches(catalog.find(h["id"]))]
         if not homes or wrong:
             problems.append(f"homes outside {limits}: {wrong}" if homes else "no homes shown")
-    if turn.text.startswith(("Here's what I found. The figures", "I'm not sure I got that right")):
-        problems.append(f"fell back to a stock answer after: {turn.repaired}")
+    if turn.fell_back and not turn.blocks:
+        problems.append(f"gave up after: {turn.repaired}")
     return problems
 
 
@@ -71,7 +71,7 @@ def run_case(agent: Agent, case: dict) -> dict:
         history += [{"role": "user", "content": step["user"]}, {"role": "assistant", "content": turn.text}]
         problems += [f"turn {number}: {p}" for p in check(step.get("expect", {}), turn)]
         turns.append({
-            "user": step["user"], "answer": turn.text, "tools": turn.tools, "repaired": turn.repaired,
+            "user": step["user"], "answer": turn.text, "tools": turn.tools, "repaired": turn.repaired, "fell_back": turn.fell_back,
             "seconds": round(time.monotonic() - started, 1),
         })  # fmt: skip
     return {"id": case["id"], "passed": not problems, "problems": problems, "turns": turns}

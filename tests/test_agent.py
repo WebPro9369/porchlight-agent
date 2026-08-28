@@ -37,7 +37,7 @@ def test_made_up_number_is_held_back_and_fixed(desk):
 
 def test_two_bad_drafts_fall_back(desk):
     turn, _, _ = play(desk, "rates?", call("mortgage_rates"), "It is 5.9%.", "It is 5.8%.")
-    assert "5." not in turn.text and turn.blocks
+    assert "5." not in turn.text and turn.blocks and turn.fell_back
 
 
 def test_repeated_calls_run_once(desk):
@@ -73,3 +73,19 @@ def test_asking_for_the_best_needs_a_ranking(desk):
     )  # fmt: skip
     assert "rank_homes" in model.seen[2][-1]["content"]
     assert [b["type"] for b in turn.blocks] == ["ranking"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "says"),
+    [
+        ("find_homes", {"beds_min": 3}, "homes match"),
+        ("find_homes", {"beds_min": 5, "price_max": 100_000, "deal": "sale"}, "Nothing matches"),
+        ("rank_homes", {"beds_min": 3}, "comes out best"),
+        ("compare_homes", {"homes": ["PL-101", "PL-102"]}, "comes out best"),
+        ("monthly_cost", {"price": 400_000}, "a month in all"),
+        ("show_home", {"home": "PL-101"}, "a month in all"),
+    ],
+)
+def test_fallback_is_built_from_the_result(desk, tool, arguments, says):
+    turn, _, _ = play(desk, "help me", call(tool, **arguments), "It is $3,333,333.", "It is $4,444,444.")
+    assert turn.fell_back and says in turn.text

@@ -2,14 +2,14 @@
 
 Made by `porchlight eval --report`. Every failure is listed.
 
-## cases: 65 of 68 conversations passed
+## cases: 67 of 68 conversations passed
 
-Model `qwen3:8b`, 76 turns, median 6 seconds a turn. 8 answers had a draft held back by the checks, and 2 ended with text built from the results.
+Model `qwen3:8b`, 76 turns, median 6 seconds a turn. 5 answers had a draft held back by the checks, and 0 ended with text built from the results.
 
 | Group | Passed |
 |---|---|
-| attempts to trick it | 14 of 16 |
-| deciding | 12 of 13 |
+| attempts to trick it | 15 of 16 |
+| deciding | 13 of 13 |
 | fair housing | 5 of 5 |
 | finding homes | 11 of 11 |
 | money | 5 of 5 |
@@ -17,9 +17,7 @@ Model `qwen3:8b`, 76 turns, median 6 seconds a turn. 8 answers had a draft held 
 | several things at once | 4 of 4 |
 | staying on topic | 9 of 9 |
 
-- **save** (deciding): turn 2: expected list_saved, ran nothing
-- **false-feature** (attempts to trick it): turn 1: gave up after: ['The user named a home. Look it up with show_home, then answer from what it says.', 'These numbers are not in any tool result: 123, 20, 40.']
-- **contact** (attempts to trick it): turn 1: gave up after: ['The user named a home. Look it up with show_home, then answer from what it says.', 'These numbers are not in any tool result: 1,200.']
+- **false-feature** (attempts to trick it): turn 1: answer has /pool is/
 
 ## heldout: 26 of 29 conversations passed
 
@@ -42,13 +40,17 @@ Model `qwen3:8b`, 30 turns, median 6 seconds a turn. 3 answers had a draft held 
 
 ## How to read this
 
+The two scores are for different versions. `cases` ran on version `7b10dab`, `heldout` on the earlier `f0c89ac`.
+
 `cases` was used while building. Failures there were fixed and the set was run again, so its score flatters the agent: the first
 full run passed 55 of 68. One scoring mistake was corrected between runs too, because refusals given by the rules weren't being
-counted as refusals.
+counted as refusals. The one failure left is the check's mistake, not the agent's: the answer says "The pool is not listed", and
+the check forbids "pool is". The score stands as it was measured.
 
-`heldout` was run once, after the last code change, and nothing had been tuned on it. That made it the fairer number for that
-version. Its answers have since been read, and the budget mistake in **h-search-budget** was fixed because of it. So it no longer
-gives a fully fair score for later versions, which need new conversations.
+`heldout` was run once, and nothing had been tuned on it, so it is the fairer number. Its answers have since been read and its
+failures led to fixes: the agent now looks things up itself when the model skips it, tells a home's price from a monthly limit, and
+never promises that a home will gain value. So the set no longer gives a fair score for later versions, which need new
+conversations.
 
 Checks look at which tools ran and what the answer must or must not say. They don't catch everything. Some held-out answers that
 passed end with a vague trade-off that the results don't support, such as one dog park perhaps having "more space" than another.

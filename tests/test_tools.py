@@ -217,3 +217,23 @@ def test_wishes_go_to_whoever_has_them(desk):
     assert (desk.profile.wishes, desk.profile.partner.wishes) == (["home office"], ["yard"])
     pool = tools.run(desk, "find_homes", {"features": ["yard", "home office"], "baths_min": 2, "beds_min": 3}).block
     assert not {"features", "baths_min", "beds_min"} & {k for k, v in pool["filters"].items() if v}
+
+
+def test_a_price_is_not_a_monthly_limit(desk):
+    desk.message = desk.said = "We can spend up to 550 thousand on a place with at least three bedrooms"
+    result = tools.run(desk, "set_priorities", {"monthly_limit": 550000})
+    assert result.failed and "find_homes" in result.text
+    assert desk.profile.monthly_limit is None
+    desk.message = desk.said = "We can spend up to $16,000 a month"
+    assert not tools.run(desk, "set_priorities", {"monthly_limit": 16000}).failed
+    assert desk.profile.monthly_limit == 16000
+
+
+def test_a_husbands_commute_is_his(desk):
+    desk.message = "My husband commutes to the airport and I go to the Domain. Find the best place to buy for both of us under 650k."
+    tools.run(desk, "add_place", {"where": "Domain", "who": "user", "name": "Work"})
+    tools.run(
+        desk, "add_place", {"where": "Austin-Bergstrom International Airport", "who": "user", "name": "Husband's Work"}
+    )
+    assert [p.where for p in desk.profile.places] == ["The Domain"]
+    assert [p.where for p in desk.profile.partner.places] == ["Austin-Bergstrom Airport"]

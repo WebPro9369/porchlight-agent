@@ -901,6 +901,12 @@ class SetPriorities(Args):
 
 
 def set_priorities(desk: Desk, args: SetPriorities) -> Result:
+    limit = args.monthly_limit
+    if limit and limit >= 15_000 and not re.search(r"\bmonth|/\s?mo\b|\bmensual|\bal mes\b", desk.message, re.I):
+        raise ToolError(
+            f"${limit:,} is a price for a home, not a monthly amount, so nothing was saved. Call find_homes with"
+            f" price_max {limit} and the user's other conditions, or rank_homes if they asked which is best."
+        )
     changes = {k: v for k, v in args.model_dump(exclude={"who", "partner_name"}).items() if v is not None}
     unknown = []
     if wishes := changes.get("wishes"):

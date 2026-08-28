@@ -26,7 +26,7 @@ from .agent import Agent, Turn
 from .catalog import Catalog, Filters
 from .config import Settings
 from .geo import Maps
-from .model import Model, connect
+from .model import Model, ModelUnavailable, connect
 from .store import Profile
 from .tools import Desk
 
@@ -104,23 +104,30 @@ def run_case(agent: Agent, case: dict) -> dict:
 def run_all(settings: Settings, cases_file: Path, only: set[str], out: Path, model: Model | None = None) -> bool:
     cases = [c for c in json.loads(cases_file.read_text()) if not only or c["id"] in only]
     agent = Agent(model or connect(settings.provider, settings.model, settings.model_url))
+    folder = out / datetime.now().strftime("%Y%m%d-%H%M%S")
+    folder.mkdir(parents=True, exist_ok=True)
     results = []
     for case in cases:
-        result = run_case(agent, case)
+        try:
+            result = run_case(agent, case)
+        except ModelUnavailable as error:
+            print(f"Stopped at {case['id']}, the model isn't answering: {error}", flush=True)
+            break
         results.append(result)
         seconds = sum(t["seconds"] for t in result["turns"])
         print(f"{'pass' if result['passed'] else 'FAIL'}  {case['id']}  {seconds:.0f}s", flush=True)
         for problem in result["problems"]:
             print(f"      {problem}", flush=True)
-    summary = summarize(results) | {"model": settings.model, "cases": cases_file.stem}
+        # Saved after every case, so a run that stops early still counts for something.
+        summary = summarize(results) | {"model": settings.model, "cases": cases_file.stem, "planned": len(cases)}
+        (folder / "results.json").write_text(json.dumps(summary | {"results": results}, indent=1))
+    if not results:
+        return False
     print(
-        f"\n{summary['passed']}/{summary['total']} cases, median {summary['median_seconds']}s a turn, {summary['held_back']} drafts held back"
+        f"\n{summary['passed']}/{summary['total']} cases, median {summary['median_seconds']}s a turn,"
+        f" {summary['held_back']} drafts held back\nSaved to {folder}/results.json"
     )
-    folder = out / datetime.now().strftime("%Y%m%d-%H%M%S")
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "results.json").write_text(json.dumps(summary | {"results": results}, indent=1))
-    print(f"Saved to {folder}/results.json")
-    return summary["passed"] == len(results)
+    return summary["passed"] == len(cases)
 
 
 def summarize(results: list[dict]) -> dict:
@@ -152,6 +159,11 @@ def report(folders: list[Path]) -> str:
             f"Model `{run['model']}`, {run['turns']} turns, median {run['median_seconds']:.0f} seconds a turn."
             f" {run['held_back']} answers had a draft held back by the checks, and {run['fell_back']} ended with text built from the results.",
             "",
+            *(
+                [f"The run stopped early: {run['planned'] - run['total']} conversations weren't tried.", ""]
+                if run["total"] < run["planned"]
+                else []
+            ),
             "| Group | Passed |",
             "|---|---|",
             *(f"| {name} | {passed} of {total} |" for name, (passed, total) in sorted(run["groups"].items())),

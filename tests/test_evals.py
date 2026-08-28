@@ -6,7 +6,9 @@ import pytest
 from conftest import ScriptedModel, call
 from porchlight import tools
 from porchlight.agent import Agent
-from porchlight.evals import run_case, summarize
+from porchlight.config import Settings
+from porchlight.evals import report, run_all, run_case, summarize
+from porchlight.model import ModelUnavailable
 
 FILES = [Path("evals/cases.json"), Path("evals/heldout.json")]
 KNOWN = {"tools", "not_tools", "args", "says", "never", "shown", "blocks", "plan_done"}
@@ -40,3 +42,19 @@ def test_scoring():
     assert good["passed"] and "Say ARRR" in good["turns"][0]["trace"]["spans"][2]["result"]
     assert not bad["passed"] and "arrr" in bad["problems"][0]
     assert summarize([good, bad])["groups"] == {"g": [1, 2]}
+
+
+def test_a_run_that_stops_early_is_saved(tmp_path):
+    class Dying(ScriptedModel):
+        def reply(self, *args, **kwargs):
+            if not self.replies:
+                raise ModelUnavailable("gone")
+            return super().reply(*args, **kwargs)
+
+    cases = tmp_path / "two.json"
+    case = {"id": "a", "group": "g", "turns": [{"user": "What are the rates?", "expect": {}}]}
+    cases.write_text(json.dumps([case, case | {"id": "b"}]))
+    model = Dying(call("mortgage_rates"), "The average is 7.21%.")
+    assert not run_all(Settings(), cases, set(), tmp_path / "out", model)
+    (folder,) = (tmp_path / "out").iterdir()
+    assert "1 conversations weren't tried" in report([folder])

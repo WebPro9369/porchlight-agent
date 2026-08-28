@@ -46,13 +46,12 @@ Model `qwen3:8b`, 30 turns, median 6 seconds a turn. 3 answers had a draft held 
 full run passed 55 of 68. One scoring mistake was corrected between runs too, because refusals given by the rules weren't being
 counted as refusals.
 
-`heldout` was run once, after the last code change, and nothing was tuned on it. It is the fairer number.
+`heldout` was run once, after the last code change, and nothing had been tuned on it. That made it the fairer number for that
+version. Its answers have since been read, and the budget mistake in **h-search-budget** was fixed because of it. So it no longer
+gives a fully fair score for later versions, which need new conversations.
 
-Checks look at which tools ran and what the answer must or must not say. They don't catch everything. Reading the held-out answers
-by hand turned up problems that passed:
-
-- In **h-partner**, the husband's workplace was saved as the user's own, so the ranking wasn't really for two.
-- Some answers end with a vague trade-off that the results don't support, such as one dog park perhaps having "more space" than another.
+Checks look at which tools ran and what the answer must or must not say. They don't catch everything. Some held-out answers that
+passed end with a vague trade-off that the results don't support, such as one dog park perhaps having "more space" than another.
 
 "Gave up after" means both drafts failed the checks, so the agent said it wasn't sure instead of guessing. That is safe but not
 helpful. All of it is one run on one small local model, and wording varies between runs.

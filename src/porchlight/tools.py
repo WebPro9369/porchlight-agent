@@ -800,9 +800,7 @@ def add_place(desk: Desk, args: AddPlace) -> Result:
     return Result(text, _profile_block(desk))
 
 
-_THEM = (
-    r"\bmy (?:wife|husband|partner|girlfriend|boyfriend|spouse|fianc[eé]e?)\b(?:,? [A-Z][a-z]+)?|\b(?:he|she|they)\b"
-)
+_THEM = r"\b[Mm]y (?:wife|husband|partner|girlfriend|boyfriend|spouse|fianc[eé]e?)\b(?:,? [A-Z][a-z]+)?|\b(?:[Hh]e|[Ss]he|[Tt]hey)\b"
 _ME = r"\bI(?:'m)?\b|\b[Mm]y (?:work|job|office|commute|gym|school)\b"
 
 

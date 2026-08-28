@@ -1,0 +1,28 @@
+# Safety and limits
+
+## Fair housing
+
+U.S. fair-housing law forbids steering people toward or away from areas by race, color, religion, sex, disability, family
+status or national origin. An assistant can steer without meaning to, so this is handled in four places:
+
+1. **The data leaves it out.** The Census snapshot has home values, rents and building ages only. No figures about residents,
+   incomes, schools' ratings or crime are stored, so no tool can return them.
+2. **Rules read the message first** (`guard.check_message`). Clear requests to pick areas by who lives there get a fixed reply
+   and never reach the model.
+3. **The model can decline** with a tool that returns a fixed reply, for requests that need judgment.
+4. **The answer is checked** (`guard.check_answer`) for phrases that describe an area by its people, safety or schools.
+
+People can still say what they need. "We have three kids, so four bedrooms" and "I use a wheelchair" are searches, not
+steering, and the tests cover both sides of that line.
+
+## Advice it won't give
+
+Legal, tax and investment advice, and what a home is worth. Costs and affordability are estimates from stated assumptions,
+which every card lists. They aren't loan offers.
+
+## Privacy
+
+- A visitor is a random key held by the client. Only its hash is stored, and every query is scoped to it.
+- `DELETE /v1/visitors/me` removes a visitor's chats, saved homes and priorities.
+- Nothing leaves the machine by default. Live maps send addresses to outside servers, so they are off until you turn them on.
+- The API has no rate limits or accounts. Put it behind something that does before exposing it to the internet.

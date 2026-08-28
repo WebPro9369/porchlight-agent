@@ -179,7 +179,10 @@ def check_conclusion(answer: str, blocks: list[dict]) -> list[str]:
             turns = {year for year in block["break_even"].values() if year}
             if not turns and _BUY_WINS.search(answer) and not _RENT_WINS.search(answer):
                 problems.append(f"The result says renting costs less for all {block['years']} years.")
-            elif turns and not any(re.search(rf"\b{year}\b", answer) for year in turns):
+            elif turns and not (
+                any(re.search(rf"\b{year}\b", answer) for year in turns)
+                and (None not in block["break_even"].values() or re.search(r"\d ?(?:%|percent)", answer))
+            ):
                 known = "; ".join(
                     f"with {block['price_growth'][name]:.0%} yearly growth, "
                     + (f"from year {year}" if year else "never in this range")
@@ -233,4 +236,6 @@ def tidy(answer: str, catalog: Catalog) -> str:
 
     answer = re.sub(r"\s*\(PL-\d+\)", "", answer)
     answer = re.sub(r"\bPL-(?=\d+ [A-Z])", lambda m: "" if _street(answer[m.end() :], catalog) else m[0], answer)
-    return re.sub(r"\bPL-\d+\b", address, answer).strip()
+    answer = re.sub(r"\bPL-\d+\b", address, answer)
+    # "PL-110 5214 Juniper Bell Ln" has just become the same address twice.
+    return re.sub(r"\b(\d+ [A-Z][\w ]+?(?: #\d+)?)(?:,? (?:at )?\1)+(?!\w)", r"\1", answer).strip()

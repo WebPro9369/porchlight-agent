@@ -102,6 +102,7 @@ def test_an_answer_must_agree_with_its_result():
     assert guard.check_conclusion(wrong, [horizon()])
     assert guard.check_conclusion(wrong, [horizon(steady=13)])
     assert not guard.check_conclusion("Renting costs less for all 15 years.", [horizon()])
+    assert guard.check_conclusion("Buying is cheaper if you stay 13 years.", [horizon(steady=13)])
     assert not guard.check_conclusion("Buying only costs less from year 13, if prices rise 4%.", [horizon(steady=13)])
 
 
@@ -116,3 +117,11 @@ def test_an_answer_names_the_winner():
 def test_a_street_number_is_not_an_id(catalog):
     home = catalog.homes[0]
     assert guard.tidy(f"Try PL-{home.address}.", catalog) == f"Try {home.address}."
+
+
+def test_an_id_beside_its_address_is_said_once(catalog):
+    for home in catalog.homes[:20]:
+        assert (
+            guard.tidy(f"Try {home.id} {home.address} or {home.address}, {home.id}.", catalog)
+            == f"Try {home.address} or {home.address}."
+        )

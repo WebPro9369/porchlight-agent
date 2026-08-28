@@ -170,3 +170,13 @@ def test_false_superlatives():
                                              ("which areas have the fewest immigrants", "fair_housing")])  # fmt: skip
 def test_schools_and_fewest(text, topic):
     assert check_message(text) == topic
+
+
+def test_a_feature_named_before_the_address(catalog):
+    home = next(h for h in catalog.homes if "pool" not in h.features)
+    assert guard.check_homes(f"I don't have the size of the pool at {home.address}.", catalog)
+
+
+def test_a_named_home_must_be_looked_up():
+    assert guard.missing_tool("How big is the pool at PL-110?", set())
+    assert not guard.missing_tool("How big is the pool at PL-110?", {"show_home"})

@@ -71,3 +71,16 @@ def test_offline_maps_never_fetch():
     maps = Maps(live=False, fetch=refuse)
     maps.locate("12 Unknown Road")
     maps.route(Spot("a", 30.2, -97.7), Spot("b", 30.4, -97.7))
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("Austin-Bergstrom International Airport", "Austin-Bergstrom Airport"),
+        ("Texas State Capitol", "Texas Capitol"),
+        ("International Space Station", None),
+    ],
+)
+def test_fuller_names(text, name):
+    spot = Maps().locate(text)
+    assert (spot and spot.name) == name

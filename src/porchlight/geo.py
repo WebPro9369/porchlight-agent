@@ -55,6 +55,22 @@ def estimate(a: Spot, b: Spot) -> Trip:
     return Trip(round(miles, 1), round((BASE_MINUTES + MINUTES_PER_MILE * miles) * RUSH_HOUR))
 
 
+# Words people and models add to a name: "Austin-Bergstrom International Airport", "Texas State Capitol building".
+_EXTRA = {
+    "international",
+    "state",
+    "building",
+    "campus",
+    "office",
+    "offices",
+    "austin",
+    "tx",
+    "texas",
+    "downtown",
+    "main",
+}
+
+
 def _tokens(text: str) -> set[str]:
     text = re.sub(r"[^a-z0-9 ]", "", text.lower().replace("-", " "))
     return set(text.split()) - {"the", "a", "my", "austin", "tx", "texas", "of", "at", "in", "near"}
@@ -97,6 +113,9 @@ class Maps:
         partial = [s for s in self.known if wanted <= _tokens(s.name)]
         if len(partial) == 1:
             return partial[0]
+        fuller = [s for s in self.known if (has := _tokens(s.name)) < wanted and wanted - has <= _EXTRA]
+        if len(fuller) == 1:
+            return fuller[0]
         named = [s for _, s in self.places if _tokens(s.name) == wanted]
         if len(named) == 1:
             return named[0]

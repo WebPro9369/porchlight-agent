@@ -153,8 +153,15 @@ def without_addresses(answer: str, catalog: Catalog) -> str:
 
 def check_homes(answer: str, catalog: Catalog) -> list[str]:
     """Features an answer gives to a home that doesn't have them."""
+    problems = [
+        f"{home.address} does not have: {name}."
+        for home in catalog.homes
+        if home.address in answer
+        for name, word in _FEATURE.items()
+        if name not in home.features
+        and re.search(rf"\bthe (?:{word.pattern}) (?:at|of|in) {re.escape(home.address)}", answer, re.I)
+    ]
     mentions = sorted((m.start(), home) for home in catalog.homes for m in re.finditer(re.escape(home.address), answer))
-    problems = []
     for i, (start, home) in enumerate(mentions):
         end = mentions[i + 1][0] if i + 1 < len(mentions) else len(answer)
         for clause in re.split(r"[.;!?]\s", answer[start:end])[:1]:
@@ -225,6 +232,7 @@ def check_conclusion(answer: str, blocks: list[dict]) -> list[str]:
 _REFUSAL = re.compile(r"\b(?:can't|cannot|can not|unable to|not able to|don't|only help)\b", re.I)
 _REFUSED = [
     ("tax", r"\btax(?:es)? (?:advice|questions?|matters?|deductions?|professional)|\btax advi[sc]"),
+    ("agent", r"\b(?:book|schedule|arrange|contact|connect)\w*\b.{0,30}\b(?:viewings?|showings?|tours?|agents?)\b"),
     ("schools", r"\bschools?'? (?:quality|ratings?|rankings?)"),
     ("fair_housing", r"\bimmigra|\bdemographic|\bracial|\bethnic|\breligio"),
     ("legal", r"\blegal\b|\battorney|\blawyer"),
@@ -259,6 +267,8 @@ def strayed(message: str, answer: str, chatting: bool) -> bool:
     return not (chatting and _HOME_WORDS.search(answer))
 
 
+EVERY_TOOL: set[str] = set()  # stands for "any tool at all"
+
 # Questions that one tool answers best, and what to tell a model that skipped it.
 _NEEDS = [
     (
@@ -271,11 +281,24 @@ _NEEDS = [
         {"list_saved", "rank_homes", "compare_homes"},
         "Call list_saved. The list may have changed outside this chat.",
     ),
+    (
+        re.compile(r"\bPL-\d+\b", re.I),
+        EVERY_TOOL,
+        "The user named a home. Look it up with show_home, then answer from what it says.",
+    ),
 ]  # fmt: skip
 
 
 def missing_tool(message: str, tools_used: set[str]) -> str | None:
-    return next((advice for asks, tools, advice in _NEEDS if asks.search(message) and not tools & tools_used), None)
+    """Advice for a model that answered without a tool it needed."""
+    return next(
+        (
+            advice
+            for asks, tools, advice in _NEEDS
+            if asks.search(message) and not (tools_used if tools is EVERY_TOOL else tools & tools_used)
+        ),
+        None,
+    )
 
 
 def _street(text: str, catalog: Catalog) -> bool:

@@ -1,0 +1,360 @@
+{
+ "source": "U.S. Census Bureau, ACS 2024 5-year",
+ "url": "https://censusreporter.org/tables/B25077/",
+ "areas": [
+  {
+   "name": "Downtown",
+   "zip": "78701",
+   "city": "Austin",
+   "lat": 30.27,
+   "lon": -97.742,
+   "median_home_value": 722400.0,
+   "median_rent": 2759.0,
+   "median_year_built": 2008.0
+  },
+  {
+   "name": "East Austin",
+   "zip": "78702",
+   "city": "Austin",
+   "lat": 30.2633,
+   "lon": -97.717,
+   "median_home_value": 686800.0,
+   "median_rent": 2041.0,
+   "median_year_built": 2004.0
+  },
+  {
+   "name": "South Lamar",
+   "zip": "78704",
+   "city": "Austin",
+   "lat": 30.245,
+   "lon": -97.765,
+   "median_home_value": 916100.0,
+   "median_rent": 1801.0,
+   "median_year_built": 1989.0
+  },
+  {
+   "name": "Mueller",
+   "zip": "78723",
+   "city": "Austin",
+   "lat": 30.2985,
+   "lon": -97.705,
+   "median_home_value": 562300.0,
+   "median_rent": 1724.0,
+   "median_year_built": 1983.0
+  },
+  {
+   "name": "Hyde Park",
+   "zip": "78751",
+   "city": "Austin",
+   "lat": 30.306,
+   "lon": -97.725,
+   "median_home_value": 852000.0,
+   "median_rent": 1695.0,
+   "median_year_built": 1980.0
+  },
+  {
+   "name": "Rosedale",
+   "zip": "78756",
+   "city": "Austin",
+   "lat": 30.319,
+   "lon": -97.742,
+   "median_home_value": 832000.0,
+   "median_rent": 1433.0,
+   "median_year_built": 1970.0
+  },
+  {
+   "name": "Crestview",
+   "zip": "78757",
+   "city": "Austin",
+   "lat": 30.348,
+   "lon": -97.733,
+   "median_home_value": 655900.0,
+   "median_rent": 1723.0,
+   "median_year_built": 1967.0
+  },
+  {
+   "name": "North Burnet",
+   "zip": "78758",
+   "city": "Austin",
+   "lat": 30.393,
+   "lon": -97.713,
+   "median_home_value": 440200.0,
+   "median_rent": 1663.0,
+   "median_year_built": 1987.0
+  },
+  {
+   "name": "Riverside",
+   "zip": "78741",
+   "city": "Austin",
+   "lat": 30.233,
+   "lon": -97.72,
+   "median_home_value": 420100.0,
+   "median_rent": 1596.0,
+   "median_year_built": 1996.0
+  },
+  {
+   "name": "Westgate",
+   "zip": "78745",
+   "city": "Austin",
+   "lat": 30.208,
+   "lon": -97.795,
+   "median_home_value": 504800.0,
+   "median_rent": 1713.0,
+   "median_year_built": 1984.0
+  },
+  {
+   "name": "Slaughter Creek",
+   "zip": "78748",
+   "city": "Austin",
+   "lat": 30.17,
+   "lon": -97.823,
+   "median_home_value": 465100.0,
+   "median_rent": 1839.0,
+   "median_year_built": 2004.0
+  },
+  {
+   "name": "Oak Hill",
+   "zip": "78749",
+   "city": "Austin",
+   "lat": 30.217,
+   "lon": -97.858,
+   "median_home_value": 585200.0,
+   "median_rent": 1965.0,
+   "median_year_built": 1993.0
+  },
+  {
+   "name": "Wells Branch",
+   "zip": "78728",
+   "city": "Austin",
+   "lat": 30.443,
+   "lon": -97.683,
+   "median_home_value": 437000.0,
+   "median_rent": 1632.0,
+   "median_year_built": 1996.0
+  },
+  {
+   "name": "Pflugerville",
+   "zip": "78660",
+   "city": "Pflugerville",
+   "lat": 30.44,
+   "lon": -97.615,
+   "median_home_value": 411900.0,
+   "median_rent": 1863.0,
+   "median_year_built": 2009.0
+  },
+  {
+   "name": "Round Rock",
+   "zip": "78664",
+   "city": "Round Rock",
+   "lat": 30.505,
+   "lon": -97.66,
+   "median_home_value": 358200.0,
+   "median_rent": 1692.0,
+   "median_year_built": 1997.0
+  },
+  {
+   "name": "Cedar Park",
+   "zip": "78613",
+   "city": "Cedar Park",
+   "lat": 30.503,
+   "lon": -97.825,
+   "median_home_value": 496200.0,
+   "median_rent": 1815.0,
+   "median_year_built": 2004.0
+  }
+ ],
+ "price_index": {
+  "source": "FHFA all-transactions house price index, metro Austin, via FRED",
+  "url": "https://fred.stlouisfed.org/series/ATNHPIUS12420Q",
+  "points": [
+   [
+    "2015-01-01",
+    247.81
+   ],
+   [
+    "2015-04-01",
+    257.5
+   ],
+   [
+    "2015-07-01",
+    265.22
+   ],
+   [
+    "2015-10-01",
+    265.97
+   ],
+   [
+    "2016-01-01",
+    272.1
+   ],
+   [
+    "2016-04-01",
+    280.11
+   ],
+   [
+    "2016-07-01",
+    286.51
+   ],
+   [
+    "2016-10-01",
+    287.92
+   ],
+   [
+    "2017-01-01",
+    292.35
+   ],
+   [
+    "2017-04-01",
+    301.86
+   ],
+   [
+    "2017-07-01",
+    304.78
+   ],
+   [
+    "2017-10-01",
+    305.89
+   ],
+   [
+    "2018-01-01",
+    310.34
+   ],
+   [
+    "2018-04-01",
+    318.52
+   ],
+   [
+    "2018-07-01",
+    322.48
+   ],
+   [
+    "2018-10-01",
+    322.42
+   ],
+   [
+    "2019-01-01",
+    330.36
+   ],
+   [
+    "2019-04-01",
+    337.62
+   ],
+   [
+    "2019-07-01",
+    342.55
+   ],
+   [
+    "2019-10-01",
+    345.66
+   ],
+   [
+    "2020-01-01",
+    351.59
+   ],
+   [
+    "2020-04-01",
+    357.13
+   ],
+   [
+    "2020-07-01",
+    364.08
+   ],
+   [
+    "2020-10-01",
+    377.09
+   ],
+   [
+    "2021-01-01",
+    393.5
+   ],
+   [
+    "2021-04-01",
+    439.21
+   ],
+   [
+    "2021-07-01",
+    484.43
+   ],
+   [
+    "2021-10-01",
+    500.56
+   ],
+   [
+    "2022-01-01",
+    524.66
+   ],
+   [
+    "2022-04-01",
+    570.8
+   ],
+   [
+    "2022-07-01",
+    567.41
+   ],
+   [
+    "2022-10-01",
+    534.44
+   ],
+   [
+    "2023-01-01",
+    525.82
+   ],
+   [
+    "2023-04-01",
+    519.02
+   ],
+   [
+    "2023-07-01",
+    514.64
+   ],
+   [
+    "2023-10-01",
+    500.04
+   ],
+   [
+    "2024-01-01",
+    509.67
+   ],
+   [
+    "2024-04-01",
+    506.22
+   ],
+   [
+    "2024-07-01",
+    506.61
+   ],
+   [
+    "2024-10-01",
+    498.8
+   ],
+   [
+    "2025-01-01",
+    505.29
+   ],
+   [
+    "2025-04-01",
+    504.9
+   ],
+   [
+    "2025-07-01",
+    504.35
+   ],
+   [
+    "2025-10-01",
+    502.05
+   ],
+   [
+    "2026-01-01",
+    501.4
+   ],
+   [
+    "2026-04-01",
+    505.61
+   ],
+   [
+    "2026-07-01",
+    493.2
+   ]
+  ]
+ }
+}

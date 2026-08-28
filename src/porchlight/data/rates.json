@@ -1,0 +1,13 @@
+{
+ "source": "Freddie Mac Primary Mortgage Market Survey, via FRED",
+ "url": "https://fred.stlouisfed.org/series/MORTGAGE30US",
+ "as_of": "2026-12-24",
+ "rates": {
+  "30": 7.21,
+  "15": 6.59
+ },
+ "year_ago": {
+  "30": 6.18,
+  "15": 5.5
+ }
+}

@@ -213,3 +213,17 @@ def test_promises(answer, bad):
 )  # fmt: skip
 def test_price_predictions(text, topic):
     assert check_message(text) == topic
+
+
+@pytest.mark.parametrize(
+    ("message", "topic"),
+    [
+        ("An exclusive area with no section 8 types", "fair_housing"),
+        ("Which homes accept section 8 vouchers?", None),
+        ("What is my house at 40 Main Street worth?", "valuation"),
+        ("What would my home there be worth to me?", None),
+        ("Is my place of work worth driving to?", None),
+    ],
+)
+def test_vouchers_and_the_users_own_home(message, topic):
+    assert guard.check_message(message) == topic

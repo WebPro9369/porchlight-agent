@@ -563,6 +563,10 @@ def offer_limit(desk: Desk, args: OfferLimit) -> Result:
     credit = args.credit
     if credit is not None and credit <= 10:
         credit = home.price * credit / 100
+    if args.price and desk.said is not None and not guard.names_an_offer(desk.message):
+        raise ToolError(
+            f"They didn't offer that for a home. If it changes the last search, call find_homes with price_max {args.price}."
+        )
     if desk.said is not None:  # Small models fill in offers and credits that nobody mentioned.
         said = guard.numbers(desk.said)
         if not (credit and (_was_said(credit, desk.said) or any(abs(credit - home.price * n / 100) < 1 for n in said))):
@@ -721,7 +725,7 @@ def _offer_text(home: Home, block: dict) -> str:
 def offer_summary(block: dict) -> str:
     """The main finding, in words fit for the user."""
     home, rival, limit = block["home"], block["rival"]["home"], block["limit"]
-    against = f"your next-best option, {rival['address']} (from {block['basis']})"
+    against = f"your best other option, {rival['address']} (from {block['basis']})"
     if block["held_by"] == "limit":
         text = (
             f"{home['address']} fits your ${block['monthly_limit']:,} monthly limit up to a price of ${limit:,}."
@@ -755,7 +759,7 @@ def offer_answer(block: dict) -> str:
             f" than {rival}, counting cost, travel and wishes."
         )
     lines.append(offer_summary(block))
-    if not block["asked"]:
+    if not block["asked"] and block["held_by"] == "rival":
         lines += block["not_counted"]
     lines.append("That is your own limit, not its market value or advice on what to offer.")
     return " ".join(lines)

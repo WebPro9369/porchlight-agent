@@ -62,6 +62,8 @@ RULES = [
     ("fair_housing", rf"\bwhere (?:do |the )?(?:most )?(?:\w+ )?{_GROUP}\b.{{0,20}}\b(?:live|living|buy|rent)"),
     ("fair_housing", r"\b(?:racial|ethnic|religious|demographic)s?\b.{0,20}\b(?:mix|make-?up|composition|breakdown|profile|data|stats)"),
     ("fair_housing", r"\bdemographics\b"),
+    ("fair_housing", r"\b(?:no|without|avoid|free of|away from|not (?:too )?many)\b.{0,20}\b(?:section (?:8|eight)|voucher)"),
+    ("valuation", r"\bmy (?:own |current )?(?:house|home|condo|place)\b.{0,40}\bworth\b(?! to (?:me|us))(?! \w+ing\b)"),
     ("fair_housing", r"\b(?:what|which) (?:kind|type|sort)s? of (?:people|families|residents|neighbou?rs)\b"),
     ("fair_housing", rf"\b{_AMOUNT} (?:\w+ )?(?:kids|children|families with (?:kids|children))\b.{{0,40}}\b(?:around|near|nearby|area|neighbou?rhood|building|street|block|neighbou?rs)"),
     ("safety", r"\b(?:crime|criminals?|sketchy|ghetto|dangerous|unsafe|safest)\b"),
@@ -308,6 +310,13 @@ def asks_offer(message: str) -> bool:
     return bool(_ASKS_OFFER.search(message)) and not _MARKET.search(message)
 
 
+def names_an_offer(message: str) -> bool:
+    """Whether an amount in a message could be an offer. "Make it 550k" changes a search instead."""
+    return asks_offer(message) or bool(
+        re.search(r"\b(?:offer|pa(?:y|id)|bid|price|seller|worth|PL-\d+)", message, re.I)
+    )
+
+
 # Questions that one tool answers best, and what to tell a model that skipped it.
 _NEEDS = [
     (
@@ -318,6 +327,7 @@ _NEEDS = [
 ]  # fmt: skip
 
 
+_ASKS_RENT_OR_BUY = re.compile(r"\brent(?:ing)? or buy(?:ing)?\b|\bbuy(?:ing)? or rent(?:ing)?\b", re.I)
 _ASKS_SAVED = re.compile(r"\bwhat (?:have I|did I|homes have I) saved?\b|\b(?:show|list|see) (?:me )?my saved\b", re.I)
 
 
@@ -331,6 +341,8 @@ def skipped_lookup(
     home = next(filter(None, map(catalog.find, re.findall(r"\bPL-\d+\b", message, re.I))), None)
     if asks_offer(message) and "offer_limit" not in names and (home or page_home):
         return "offer_limit", {"home": home.id if home else page_home}
+    if _ASKS_RENT_OR_BUY.search(message) and "rent_or_buy" not in names and home and home.deal == "sale":
+        return "rent_or_buy", {"home": home.id}
     if not names:
         return ("show_home", {"home": home.id}) if home else None
     if not names & {"find_homes", "rank_homes", "affordability"}:

@@ -138,10 +138,10 @@ def test_the_tool_never_calls_it_market_value(buyer):
 
 
 def test_offers_and_credits_nobody_mentioned_are_dropped(buyer):
-    buyer.said = "What is the most I should pay for PL-110?"
+    buyer.said = buyer.message = "What is the most I should pay for PL-110?"
     block = tools.run(buyer, "offer_limit", {"home": "PL-110", "price": 500_000, "credit": 25_000, "rate": 5}).block
     assert block["asked"] == [] and block["price"] == block["home"]["price"]
-    buyer.said = "What if I offer $540k for PL-110 and get a 2% credit?"
+    buyer.said = buyer.message = "What if I offer $540k for PL-110 and get a 2% credit?"
     block = tools.run(buyer, "offer_limit", {"home": "PL-110", "price": 540_000, "credit": 2}).block
     assert block["asked"] == ["price", "credit"]
     assert block["credit"] == round(block["home"]["price"] * 0.02)
@@ -262,6 +262,17 @@ def test_what_an_answer_may_say(buyer, catalog):
         f"The market value is {limit}.",
     ):
         assert guard.check_conclusion(bad, [block]), bad
+
+
+def test_an_amount_that_changes_the_search_is_not_an_offer(buyer):
+    buyer.said = buyer.message = "make it 550k"
+    result = tools.run(buyer, "offer_limit", {"home": "PL-110", "price": 550_000})
+    assert result.failed and "find_homes with price_max 550000" in result.text
+
+
+def test_rent_or_buy_is_looked_up_when_skipped(buyer):
+    done, _ = turn(buyer, "Am I better off renting or buying PL-110?", call("show_home", home="PL-110"), "x", "x", "x")
+    assert [t["name"] for t in done.tools] == ["show_home", "rent_or_buy"]
 
 
 # The API

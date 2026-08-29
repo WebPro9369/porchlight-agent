@@ -36,6 +36,8 @@ create table if not exists choices (
   id integer primary key, visitor integer not null references visitors(id) on delete cascade,
   choice text not null, created text not null
 );
+create table if not exists salts (day text primary key, salt text not null);
+create table if not exists answers (day text not null, who text not null, used integer not null, primary key (day, who));
 create index if not exists choices_by_visitor on choices(visitor, id);
 create index if not exists messages_by_chat on messages(chat, id);
 create index if not exists chats_by_visitor on chats(visitor, updated);
@@ -93,7 +95,7 @@ class Store:
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._lock = threading.Lock()
-        self._db.executescript("pragma journal_mode=wal; pragma foreign_keys=on;" + SCHEMA)
+        self._db.executescript("pragma journal_mode=wal; pragma foreign_keys=on; pragma secure_delete=on;" + SCHEMA)
 
     def _run(self, sql: str, *values) -> list[sqlite3.Row]:
         with self._lock:
@@ -112,6 +114,50 @@ class Store:
     def forget(self, visitor: int) -> None:
         """Delete a visitor and everything of theirs."""
         self._run("delete from visitors where id = ?", visitor)
+
+    def forget_before(self, moment: datetime) -> int:
+        """Delete chats with no message since then, and visitors who came before then and have no chat left."""
+        cutoff = moment.astimezone(UTC).isoformat(timespec="seconds")
+        with self._lock:
+            self._db.execute("begin immediate")
+            try:
+                self._db.execute("delete from chats where updated < ?", (cutoff,))
+                gone = self._db.execute(
+                    "delete from visitors where created < ? and id not in (select visitor from chats) returning id",
+                    (cutoff,),
+                ).fetchall()
+                self._db.execute("commit")
+            except BaseException:
+                self._db.execute("rollback")
+                raise
+            self._db.execute("pragma wal_checkpoint(truncate)")  # or deleted text would stay in the log file
+        return len(gone)
+
+    # Answers used today
+    def salt(self, day: str) -> str:
+        """A secret for one day. Asking for a new day deletes everything counted on the days before."""
+        with self._lock:
+            row = self._db.execute("select salt from salts where day = ?", (day,)).fetchone()
+            if row is None:
+                self._db.execute("delete from salts where day < ?", (day,))
+                self._db.execute("delete from answers where day < ?", (day,))
+                self._db.execute("insert into salts values (?, ?)", (day, secrets.token_hex(16)))
+                row = self._db.execute("select salt from salts where day = ?", (day,)).fetchone()
+            return row["salt"]
+
+    def count_answer(self, day: str, limits: dict[str, int]) -> str | None:
+        """Adds one to every count that has a limit. If one is full, adds nothing and returns its name."""
+        limits = {who: most for who, most in limits.items() if most}
+        with self._lock:
+            for who, most in limits.items():
+                row = self._db.execute("select used from answers where day = ? and who = ?", (day, who)).fetchone()
+                if row and row["used"] >= most:
+                    return who
+            self._db.executemany(
+                "insert into answers values (?, ?, 1) on conflict (day, who) do update set used = used + 1",
+                [(day, who) for who in limits],
+            )
+        return None
 
     def profile(self, visitor: int) -> Profile:
         return Profile(**json.loads(self._run("select profile from visitors where id = ?", visitor)[0]["profile"]))

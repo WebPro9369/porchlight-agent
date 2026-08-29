@@ -6,10 +6,13 @@ A client first asks for a visitor key and then sends it as a bearer token with e
 import json
 import logging
 import threading
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -19,11 +22,14 @@ from .agent import Agent, Turn
 from .catalog import FEATURES, KINDS, SORTS, Catalog, Filters
 from .config import Settings
 from .geo import NEARBY_KINDS, Maps
+from .limits import LimitReached, Limits, SmallBodies
 from .model import Model, ModelUnavailable, connect
 from .store import Profile, Store
 
 log = logging.getLogger(__name__)
 
+CLEAN_EVERY = 3600  # seconds between deletions of old chats
+MODEL_HOSTS = {"anthropic": "Anthropic", "openai": "another company"}
 QUESTION_POOL = 40  # homes that questions are drawn from: the likeliest ones, not every listing
 
 
@@ -79,12 +85,37 @@ def create_app(settings: Settings | None = None, model: Model | None = None, sto
     busy: set[str] = set()
     busy_lock = threading.Lock()
 
-    app = FastAPI(title="Porchlight agent", version="1", docs_url="/docs", redoc_url=None)
+    limits = Limits(settings, store)
+
+    def address(request: Request) -> str:
+        if settings.address_header:
+            return request.headers.get(settings.address_header, "")
+        return request.client.host if request.client else ""
+
+    def count_request(request: Request) -> None:
+        if request.url.path != "/v1/health":
+            with _refusals():
+                limits.request(address(request))
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        stopping = threading.Event()
+        if settings.keep_days:
+            threading.Thread(target=_clean, args=(store, settings.keep_days, stopping), daemon=True).start()
+        yield
+        stopping.set()
+
+    app = FastAPI(
+        title="Porchlight agent", version="1", docs_url="/docs", redoc_url=None,
+        dependencies=[Depends(count_request)], lifespan=lifespan,
+    )  # fmt: skip
+    app.add_middleware(SmallBodies)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.origins),
         allow_methods=["GET", "POST", "PUT", "DELETE"],
         allow_headers=["Authorization", "Content-Type"],
+        expose_headers=["Retry-After"],
     )
 
     def visitor(authorization: Annotated[str, Header()] = "") -> int:
@@ -136,6 +167,11 @@ def create_app(settings: Settings | None = None, model: Model | None = None, sto
         return {
             "areas": [{"name": a.name, "lat": a.lat, "lon": a.lon} for a in maps.areas if a.name in catalog.area_names],
             "features": FEATURES, "kinds": KINDS, "sorts": SORTS, "nearby": NEARBY_KINDS,
+            "about": {
+                "sample_homes": not settings.listings,
+                "model_host": _model_host(settings),
+                "keep_days": settings.keep_days or None,
+            },
         }  # fmt: skip
 
     @app.post("/v1/visitors", status_code=201)
@@ -277,7 +313,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None, sto
         return found["extra"]["trace"]
 
     @app.post("/v1/chats/{chat_id}/messages")
-    def send(message: NewMessage, chat: OwnChat, who: Visitor) -> Response:
+    def send(message: NewMessage, chat: OwnChat, who: Visitor, request: Request) -> Response:
         """Send a message. The reply is a stream of server-sent events: status, plan, block, answer, error."""
         chat_id, text = chat["id"], message.text.strip()
         if not text:
@@ -287,6 +323,8 @@ def create_app(settings: Settings | None = None, model: Model | None = None, sto
                 raise HTTPException(409, "Still answering the last message in this chat.")
             busy.add(chat_id)
         try:
+            with _refusals():
+                limits.answer(who, address(request))
             desk = desk_for(who, chat["state"], message.page)
             before = desk.profile.model_copy(deep=True), list(desk.saved), len(desk.choices)
             history = _history(store.messages(chat_id))
@@ -335,6 +373,31 @@ def create_app(settings: Settings | None = None, model: Model | None = None, sto
         return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
 
     return app
+
+
+@contextmanager
+def _refusals() -> Iterator[None]:
+    try:
+        yield
+    except LimitReached as limit:
+        raise HTTPException(429, str(limit), {"Retry-After": str(limit.seconds)}) from limit
+
+
+def _clean(store: Store, days: int, stopping: threading.Event) -> None:
+    while True:
+        try:
+            if gone := store.forget_before(datetime.now(UTC) - timedelta(days=days)):
+                log.info("deleted %d old visitors", gone)
+        except Exception:
+            log.exception("deleting old chats failed")
+        if stopping.wait(CLEAN_EVERY):
+            return
+
+
+def _model_host(settings: Settings) -> str | None:
+    """Which company gets the messages, if any."""
+    local = urlsplit(settings.model_url).hostname in ("127.0.0.1", "localhost", "::1")
+    return None if local else MODEL_HOSTS.get(settings.provider)
 
 
 def _event(name: str, data: dict) -> str:

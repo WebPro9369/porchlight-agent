@@ -21,3 +21,22 @@ jobs:
       - run: ruff format --check .
       - run: ruff check .
       - run: pytest
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t porchlight-agent .
+      - name: Start it with an empty disk, restart it, and check that a visitor is still known
+        run: |
+          docker volume create data
+          docker run -d --name agent -p 8100:8100 -v data:/data porchlight-agent
+          ask() { curl -fsS --retry 20 --retry-delay 1 --retry-all-errors "$@"; }
+          ask http://127.0.0.1:8100/v1/health
+          key=$(ask -X POST http://127.0.0.1:8100/v1/visitors | python3 -c 'import json, sys; print(json.load(sys.stdin)["key"])')
+          docker restart agent
+          ask -H "Authorization: Bearer $key" http://127.0.0.1:8100/v1/profile
+          test "$(docker exec agent stat -c %U /data/porchlight.db)" = porchlight
+          test "$(docker exec agent stat -c %U /proc/1)" = porchlight
+      - if: failure()
+        run: docker logs agent

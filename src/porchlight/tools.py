@@ -556,6 +556,9 @@ class OfferLimit(Args):
     rate: Number = Field(None, description="lower mortgage rate in percent, if they gave one")
 
 
+OFFER_CLOSE = "That is your own limit, not its market value or advice on what to offer."
+
+
 def offer_limit(desk: Desk, args: OfferLimit) -> Result:
     if not args.home and not desk.page_home:
         raise ToolError("Ask which home for sale they mean.")
@@ -563,10 +566,6 @@ def offer_limit(desk: Desk, args: OfferLimit) -> Result:
     credit = args.credit
     if credit is not None and credit <= 10:
         credit = home.price * credit / 100
-    if args.price and desk.said is not None and not guard.names_an_offer(desk.message):
-        raise ToolError(
-            f"They didn't offer that for a home. If it changes the last search, call find_homes with price_max {args.price}."
-        )
     if desk.said is not None:  # Small models fill in offers and credits that nobody mentioned.
         said = guard.numbers(desk.said)
         if not (credit and (_was_said(credit, desk.said) or any(abs(credit - home.price * n / 100) < 1 for n in said))):
@@ -638,7 +637,7 @@ def build_offer(
         )
     if against:
         pool = [h for h in map(desk.home, against) if h.id != home.id]
-        basis = "the home you named" if len(pool) == 1 else "the homes you named"
+        basis = "the homes you named"
         if not pool or any(h.deal != "sale" for h in pool):
             raise ToolError("Compare it with at least one other home for sale.")
     else:
@@ -761,7 +760,7 @@ def offer_answer(block: dict) -> str:
     lines.append(offer_summary(block))
     if not block["asked"] and block["held_by"] == "rival":
         lines += block["not_counted"]
-    lines.append("That is your own limit, not its market value or advice on what to offer.")
+    lines.append(OFFER_CLOSE)
     return " ".join(lines)
 
 
@@ -1254,9 +1253,9 @@ def _schema(args: type[Args]) -> dict:
     return {"type": "object", "properties": properties, "required": raw.get("required", [])}
 
 
-def specs() -> list[dict]:
+def specs(without: tuple[str, ...] = ()) -> list[dict]:
     return [{"type": "function", "function": {"name": name, "description": tool.about, "parameters": _schema(tool.args)}}
-            for name, tool in TOOLS.items()]  # fmt: skip
+            for name, tool in TOOLS.items() if name not in without]  # fmt: skip
 
 
 def run(desk: Desk, name: str, arguments: dict) -> Result:

@@ -5,6 +5,7 @@ from conftest import CAPITOL, ScriptedModel, call
 from porchlight import guard, offer, tools
 from porchlight.agent import Agent
 from porchlight.api import create_app
+from porchlight.catalog import Filters
 from porchlight.config import Settings
 from porchlight.decide import rank
 from porchlight.money import Assumptions, payment
@@ -122,7 +123,7 @@ def test_where_the_other_homes_come_from(catalog, maps):
     assert block["basis"] == "the homes shown last" and block["rival"]["home"]["id"] == "PL-104"
     desk.saved = ["PL-110", "PL-101"]
     assert build_offer(desk, home, [])["rival"]["home"]["id"] == "PL-101"
-    assert build_offer(desk, home, ["PL-102"])["basis"] == "the home you named"
+    assert build_offer(desk, home, ["PL-102"])["basis"] == "the homes you named"
 
 
 def test_what_is_left_out_is_said(catalog, maps):
@@ -232,7 +233,7 @@ def test_homes_the_model_picked_itself_are_not_the_alternative(buyer):
     buyer.said += " I'd otherwise buy PL-102."
     assert (
         tools.run(buyer, "offer_limit", {"home": "PL-110", "against": ["PL-102"]}).block["basis"]
-        == "the home you named"
+        == "the homes you named"
     )
 
 
@@ -264,10 +265,20 @@ def test_what_an_answer_may_say(buyer, catalog):
         assert guard.check_conclusion(bad, [block]), bad
 
 
-def test_an_amount_that_changes_the_search_is_not_an_offer(buyer):
-    buyer.said = buyer.message = "make it 550k"
-    result = tools.run(buyer, "offer_limit", {"home": "PL-110", "price": 550_000})
-    assert result.failed and "find_homes with price_max 550000" in result.text
+def test_an_amount_after_a_search_is_not_taken_for_an_offer(buyer):
+    def offered(message, history=()):
+        model = ScriptedModel("Fine.", "Fine.", "Fine.")
+        given = []
+        reply = model.reply
+        model.reply = lambda messages, specs, *rest: given.append(specs) or reply(messages, specs, *rest)
+        list(Agent(model).turn(buyer, message, list(history)))
+        return "offer_limit" in {spec["function"]["name"] for spec in given[0]}
+
+    assert offered("make it 550k"), "nothing was searched yet"
+    buyer.filters = Filters(deal="sale", price_max=650_000)
+    assert not offered("make it 550k")
+    assert offered("What if I offered 550k?")
+    assert offered("and at 550k?", [{"role": "assistant", "content": tools.OFFER_CLOSE}])
 
 
 def test_rent_or_buy_is_looked_up_when_skipped(buyer):

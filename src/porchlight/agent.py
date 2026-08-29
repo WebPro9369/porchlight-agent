@@ -105,7 +105,9 @@ class Agent:
             asked += "\n\nThen answer with one sentence for each result."
         messages = [{"role": "system", "content": PROMPT}, *history, {"role": "user", "content": asked}]
         evidence = [m["content"] for m in history] + [asked]
-        specs, used = tools.specs(), set()
+        # After a search, "make it 550k" changes the search. A small model that sees offer_limit takes it for an offer.
+        about_offer = guard.names_an_offer(message) or any(tools.OFFER_CLOSE in m["content"] for m in history[-1:])
+        specs, used = tools.specs(() if about_offer or not desk.filters else ("offer_limit",)), set()
         rejected = reminded = held = looked = False
 
         for round_number in range(MAX_ROUNDS + len(plan.steps) + 3):

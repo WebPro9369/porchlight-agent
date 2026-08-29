@@ -313,7 +313,7 @@ def asks_offer(message: str) -> bool:
 def names_an_offer(message: str) -> bool:
     """Whether an amount in a message could be an offer. "Make it 550k" changes a search instead."""
     return asks_offer(message) or bool(
-        re.search(r"\b(?:offer|pa(?:y|id)|bid|price|seller|worth|PL-\d+)", message, re.I)
+        re.search(r"\b(?:offer|pa(?:y|id)|bid|seller|worth|credit|points?|negotiat|counter|PL-\d+)", message, re.I)
     )
 
 

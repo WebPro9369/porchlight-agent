@@ -29,6 +29,9 @@ access to those chats.
 The text arrives whole, not word by word, because it is checked before it is sent. A chat answers one message at a time and
 returns `409` in the meantime.
 
+A copy with limits returns `429` when they are used up, with a sentence to show in `detail` and the seconds to wait in `Retry-After`.
+See [deploy.md](deploy.md).
+
 ## Blocks
 
 A block is plain data with a `type`. Clients decide how it looks and should ignore types they don't know.
@@ -60,3 +63,8 @@ answer and returns what is known so far, as does `GET /v1/learning`. `DELETE /v1
 
 `POST /v1/rank` reranks homes with other settings and saves nothing, which is what sliders need. `GET /v1/homes`,
 `/v1/homes/{id}`, `/v1/saved`, `/v1/profile` and `/v1/options` don't use the model either.
+
+## What to tell visitors
+
+`about` in `GET /v1/options` holds `sample_homes`, `model_host` (the company that gets the messages, or `null` when none does) and
+`keep_days` (or `null` when chats are kept until deleted).

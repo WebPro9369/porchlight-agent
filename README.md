@@ -84,6 +84,9 @@ All are environment variables, and all are optional. [.env.example](.env.example
 | `PORCHLIGHT_LIVE_MAPS` | `0` | `1` sends addresses to Nominatim and routes to OSRM, both outside servers |
 | `PORCHLIGHT_ORIGINS` | `http://localhost:5180,http://127.0.0.1:5180` | Sites allowed to call the API |
 
+Limits on answers and requests, and automatic deletion of old chats, are off by default. [docs/deploy.md](docs/deploy.md) lists them
+and shows how to put a copy online.
+
 ## Tests and evals
 
 ```bash

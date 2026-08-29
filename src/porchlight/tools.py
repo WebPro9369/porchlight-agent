@@ -29,6 +29,7 @@ class Result:
     sources: list[dict] = field(default_factory=list)
     final: bool = False  # the text is the whole answer; the model adds nothing
     failed: bool = False  # nothing was done; the text says why
+    say: str = ""  # an answer that can go out as it is, for results that a small model tends to retell wrongly
 
 
 class ToolError(Exception):
@@ -568,10 +569,18 @@ def offer_limit(desk: Desk, args: OfferLimit) -> Result:
             credit = None
         args.price = args.price if args.price and _was_said(args.price, desk.said) else None
         args.rate = args.rate if args.rate and args.rate in said else None
+        args.against = [ref for ref in args.against if _was_named(desk, ref)]
     block = build_offer(desk, home, args.against, args.price, credit and round(credit), args.rate)
     rival = block["rival"]["home"]
     desk.shown = [home.id, rival["id"]]
-    return Result(_offer_text(home, block), block, [_rate_source()])
+    return Result(_offer_text(home, block), block, [_rate_source()], say=offer_answer(block))
+
+
+def _was_named(desk: Desk, ref: str) -> bool:
+    """Whether a home was on screen or in the user's words, rather than picked by the model."""
+    home = desk.home(ref)
+    said = desk.said.lower()
+    return home.id in desk.shown or home.id.lower() in said or home.address.lower() in said
 
 
 def _alternatives(desk: Desk, home: Home) -> tuple[list[Home], str]:
@@ -725,10 +734,31 @@ def offer_summary(block: dict) -> str:
         text = f"{home['address']} is worth up to ${limit:,} to you, against {against}. The asking price is ${home['price']:,}."
     else:
         text = f"{home['address']} would have to cost ${limit:,} or less to beat {against}. The asking price is ${home['price']:,}."
-    if block["price"] != home["price"]:
-        ahead = block["ahead"]
-        text += f" At ${block['price']:,} it is ${abs(ahead):,} a month {'better' if ahead >= 0 else 'worse'} for you than that home, all in."
     return text
+
+
+def offer_answer(block: dict) -> str:
+    """The whole answer: what was asked first, then the limit it sits under."""
+    home, rival = block["home"]["address"], block["rival"]["home"]["address"]
+    ways = {way["kind"]: way for way in block["ways"]}
+    lines = []
+    if "credit" in block["asked"]:
+        lines += [way_text(ways[kind], block["credit"]) for kind in ("price", "points") if kind in ways]
+        if block["credit"] > block["credit_most"]:
+            lines.append(f"Most loans allow at most ${block['credit_most']:,} of seller credit with your down payment.")
+    if "rate" in block["asked"] and "rate" in ways:
+        lines.append(way_text(ways["rate"], block["credit"]))
+    if "price" in block["asked"]:
+        ahead = block["ahead"]
+        lines.append(
+            f"At ${block['price']:,}, {home} would be ${abs(ahead):,} a month {'better' if ahead >= 0 else 'worse'} for you"
+            f" than {rival}, counting cost, travel and wishes."
+        )
+    lines.append(offer_summary(block))
+    if not block["asked"]:
+        lines += block["not_counted"]
+    lines.append("That is your own limit, not its market value or advice on what to offer.")
+    return " ".join(lines)
 
 
 def way_text(way: dict, credit: int) -> str:

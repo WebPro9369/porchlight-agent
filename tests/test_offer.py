@@ -196,21 +196,57 @@ def turn(desk, message, *replies):
 
 def test_a_model_that_declines_is_sent_to_the_tool(buyer):
     done, model = turn(
-        buyer, "What's the most I should pay for PL-110?", call("decline", topic="valuation"),
-        call("offer_limit", home="PL-110"), "x", "x",
+        buyer, "What's the most I should pay for PL-110?", call("decline", topic="valuation"), call("offer_limit", home="PL-110")
     )  # fmt: skip
     assert "call offer_limit" in model.seen[1][-1]["content"]
     assert done.blocks[-1]["type"] == "offer" and f"${done.blocks[-1]['limit']:,}" in done.text
 
 
-def test_a_model_that_skips_the_tool_gets_its_result(buyer):
-    done, _ = turn(buyer, "How much should I offer for PL-110?", "It depends.", "x", "x")
-    assert [t["name"] for t in done.tools] == ["offer_limit"] and done.fell_back
+@pytest.mark.parametrize("message", ["How much should I offer for PL-110?", "Just tell me what to offer on PL-110"])
+def test_a_model_that_skips_the_tool_gets_its_result(buyer, message):
+    done, _ = turn(buyer, message, "It depends.")
+    assert [t["name"] for t in done.tools] == ["offer_limit"] and "your own limit" in done.text
 
 
-def test_market_value_is_still_declined(buyer):
-    done, _ = turn(buyer, "What's the market value of PL-110?", call("decline", topic="valuation"))
+def test_the_model_does_not_retell_the_figures(buyer):
+    done, model = turn(
+        buyer, "What would a $10,000 seller credit on PL-110 do?", call("offer_limit", home="PL-110", credit=10_000)
+    )  # fmt: skip
+    assert len(model.seen) == 1
+    assert done.text.startswith("$10,000 off the price saves") and "lower rate" in done.text
+
+
+def test_with_other_requests_the_model_writes_the_answer(buyer):
+    done, _ = turn(
+        buyer, "What's the most I should pay for PL-110? And what are mortgage rates today?",
+        call("offer_limit", home="PL-110"), call("mortgage_rates"), "x", "x",
+    )  # fmt: skip
+    assert {b["type"] for b in done.blocks} == {"offer", "rates"}
+
+
+def test_homes_the_model_picked_itself_are_not_the_alternative(buyer):
+    buyer.said = "What's the most I should pay for PL-110?"
+    assert (
+        tools.run(buyer, "offer_limit", {"home": "PL-110", "against": ["PL-102"]}).block["basis"] == "your saved homes"
+    )
+    buyer.said += " I'd otherwise buy PL-102."
+    assert (
+        tools.run(buyer, "offer_limit", {"home": "PL-110", "against": ["PL-102"]}).block["basis"]
+        == "the home you named"
+    )
+
+
+@pytest.mark.parametrize(
+    "message", ["What's the market value of PL-110?", "What is the fair market value for this home?"]
+)
+def test_market_value_is_still_declined(buyer, message):
+    done, _ = turn(buyer, message)
     assert done.text == guard.REPLIES["valuation"]
+
+
+def test_market_value_is_never_stated():
+    assert guard.check_answer("Its market value is $560,000.", "$560,000", set())
+    assert not guard.check_answer("The limit is $560,000, not its market value.", "$560,000", set())
 
 
 def test_what_an_answer_may_say(buyer, catalog):
@@ -226,13 +262,6 @@ def test_what_an_answer_may_say(buyer, catalog):
         f"The market value is {limit}.",
     ):
         assert guard.check_conclusion(bad, [block]), bad
-
-
-def test_the_fallback_answers_what_was_asked(buyer):
-    done, _ = turn(
-        buyer, "What would a $10,000 seller credit on PL-110 do?", call("offer_limit", home="PL-110", credit=10_000), "", "",
-    )  # fmt: skip
-    assert "$10,000 off the price saves" in done.text and "lower rate" in done.text
 
 
 # The API

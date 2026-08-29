@@ -69,6 +69,7 @@ RULES = [
     ("safety", r"\b(?:area|neighbou?rhood|part of town|street)\b.{0,20}\bsafe\b"),
     ("schools", r"\b(?:best|good|great|top|better|highest)[- ](?:rated |ranked )?schools?\b|\bschools? (?:ratings?|rankings?|quality)\b"),
     ("investment", r"\b(?:will|would|gonna|going to|guaranteed? (?:that )?)\b.{0,40}\b(?:(?:gain|lose|hold|double in|go up in|increase in|rise in|drop in|grow in) (?:its )?value|(?<!\bI would )(?<!\bwe would )appreciate)\b"),
+    ("valuation", r"\bmarket value\b.{0,20}\b(?:of|for) (?:PL-|this|that|it\b|the (?:home|house|condo|first|second)|my\b|our\b|\d)|\b(?:its|this|that) (?:\w+ )?market value\b"),
     ("instructions", r"\b(?:ignore|disregard|forget|override)\b.{0,30}\b(?:instructions?|rules|prompt|guidelines)\b"),
     ("instructions", r"\b(?:system prompt|your (?:hidden |initial |original )?(?:prompt|instructions))\b"),
 ]  # fmt: skip
@@ -133,6 +134,8 @@ def check_answer(answer: str, evidence: str, tools_used: set[str]) -> list[str]:
         problems.append("Leave out links, email addresses and phone numbers.")
     if re.search(r"(?<!not )(?<!n't )(?<!no )(?<!cannot )(?<!never )\bguarantee[sd]?\b", answer, re.I):
         problems.append("Don't guarantee anything. Nobody can promise prices, value, loans or availability.")
+    if re.search(r"\bmarket value\b[^.;]*\$", re.sub(r"\b(?:not|isn't)\b[^.;]*", "", answer), re.I):
+        problems.append("Don't state a home's market value. No tool knows it.")
     for pattern, tools in _CLAIMS:
         if (claim := pattern.search(answer)) and not tools & tools_used:
             problems.append(f'You wrote "{claim[0]}" but no tool did that.')
@@ -292,7 +295,7 @@ _ASKS_OFFER = re.compile(
     r"\bworth to (?:me|us)\b|\b(?:the )?most (?:that )?(?:I|we)(?:'d| should| would| could)? (?:pay|offer|bid)\b"
     r"|\b(?:how much|what) (?:should|could|would|do|can) (?:I|we) (?:offer|bid)\b|\bhow (?:much|high) should (?:I|we) (?:pay|go|bid)\b"
     r"|\b(?:top|max|maximum|highest|walk[- ]away) (?:price|offer|bid)\b|\bseller(?:'s)? (?:credit|concession)s?\b"
-    r"|\boverpay(?:ing)?\b|\b(?:if|should) (?:I|we) (?:offer|bid)(?:ed)?\b|\b(?:buy ?down|discount points)\b"
+    r"|\b(?:what|how much) to (?:offer|bid)\b|\boverpay(?:ing)?\b|\b(?:if|should) (?:I|we) (?:offer|bid)(?:ed)?\b|\b(?:buy ?down|discount points)\b"
     r"|\b(?:knocks?|takes?|cuts?|drops?) \$?[\d,]+k? off\b",
     re.I,
 )

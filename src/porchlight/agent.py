@@ -125,6 +125,9 @@ class Agent:
                     if result.final and not turn.blocks and not plan.steps:
                         turn.text = result.text
                         return
+                    if result.say and len(reply.calls) == 1 and not plan.steps:
+                        turn.text = result.say
+                        return
                     if not repeated:
                         evidence.append(result.text)
                         if not result.failed and plan.tick(call.name):
@@ -150,6 +153,9 @@ class Agent:
                 looked = True
                 call = Call(*skipped)
                 result, _ = yield from self._run(turn, desk, call, used)
+                if result.say and not plan.steps:
+                    turn.text = result.say
+                    return
                 evidence.append(result.text)
                 messages += [
                     Reply(calls=[call]).as_message(),
@@ -275,14 +281,7 @@ def fallback(turn: Turn) -> str:
                 " Nobody knows which it will be."
             )
         case "offer":
-            asked = {"credit": ("price", "points"), "rate": ("rate",)}
-            kinds = [kind for name in block["asked"] for kind in asked.get(name, ())]
-            return " ".join(
-                [
-                    tools.offer_summary(block),
-                    *(tools.way_text(w, block["credit"]) for w in block["ways"] if w["kind"] in kinds),
-                ]
-            )
+            return tools.offer_answer(block)
         case "cost" | "home":
             title = block["title"] if block["type"] == "cost" else block["home"]["address"]
             return f"{title} costs about ${block['cost']['total']:,} a month in all."

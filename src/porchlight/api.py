@@ -77,6 +77,17 @@ class RankRequest(BaseModel):
     trips: float | None = Field(None, ge=0, le=21)
 
 
+class OfferRequest(BaseModel):
+    """What a home is worth to the visitor, without the model. Nothing is saved."""
+
+    model_config = ConfigDict(extra="forbid")
+    home: str = Field(max_length=20)
+    against: list[str] = Field(default_factory=list, max_length=20)
+    price: int | None = Field(None, ge=1)
+    credit: int | None = Field(None, ge=1)
+    rate: float | None = Field(None, ge=0, le=20)
+
+
 def create_app(settings: Settings | None = None, model: Model | None = None, store: Store | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     catalog, maps = Catalog.load(settings.listings), Maps(live=settings.live_maps)
@@ -240,6 +251,14 @@ def create_app(settings: Settings | None = None, model: Model | None = None, sto
         return tools.build_ranking(
             desk_for(who), pool, request.hour_value, request.down_payment, request.rate, request.trips
         )["block"]  # fmt: skip
+
+    @app.post("/v1/offer")
+    def offer(request: OfferRequest, who: Visitor) -> dict:
+        home, others = a_home(request.home), [a_home(h).id for h in request.against]
+        try:
+            return tools.build_offer(desk_for(who), home, others, request.price, request.credit, request.rate)
+        except tools.ToolError as error:
+            raise HTTPException(422, str(error)) from error
 
     # Learning from choices
     @app.get("/v1/learning")

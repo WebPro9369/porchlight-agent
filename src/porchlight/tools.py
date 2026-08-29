@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
 
-from . import decide, guard, horizon, money, robust, together
+from . import decide, guard, horizon, money, offer, robust, together
 from .catalog import FEATURES, KINDS, SORTS, Catalog, Filters, Home, load_json
 from .geo import MAP_SOURCE, NEARBY_KINDS, Maps, Spot, crow_miles, estimate
 from .learn import HOUR, SPACE, Choice, Learned, describe, learn
@@ -543,6 +543,208 @@ def rent_or_buy(desk: Desk, args: RentOrBuy) -> Result:
     return Result(text, block, [_rate_source()])
 
 
+class OfferLimit(Args):
+    home: str | None = Field(None, description="id of the home for sale")
+    against: Words = Field(
+        default_factory=list, description="ids of the other homes the user would consider, if they named any"
+    )
+    price: Whole = Field(None, description="price the user is thinking of offering, if they gave one")
+    credit: Number = Field(
+        None, description="seller credit or price cut in dollars, if they gave one; a percentage when 10 or less"
+    )
+    rate: Number = Field(None, description="lower mortgage rate in percent, if they gave one")
+
+
+def offer_limit(desk: Desk, args: OfferLimit) -> Result:
+    if not args.home and not desk.page_home:
+        raise ToolError("Ask which home for sale they mean.")
+    home = desk.home(args.home or desk.page_home)
+    credit = args.credit
+    if credit is not None and credit <= 10:
+        credit = home.price * credit / 100
+    if desk.said is not None:  # Small models fill in offers and credits that nobody mentioned.
+        said = guard.numbers(desk.said)
+        if not (credit and (_was_said(credit, desk.said) or any(abs(credit - home.price * n / 100) < 1 for n in said))):
+            credit = None
+        args.price = args.price if args.price and _was_said(args.price, desk.said) else None
+        args.rate = args.rate if args.rate and args.rate in said else None
+    block = build_offer(desk, home, args.against, args.price, credit and round(credit), args.rate)
+    rival = block["rival"]["home"]
+    desk.shown = [home.id, rival["id"]]
+    return Result(_offer_text(home, block), block, [_rate_source()])
+
+
+def _alternatives(desk: Desk, home: Home) -> tuple[list[Home], str]:
+    """The homes this buyer would otherwise choose from, and where that list came from."""
+
+    def others(ids: list[str]) -> list[Home]:
+        return [h for h in map(desk.catalog.find, ids) if h and h.deal == "sale" and h.id != home.id]
+
+    if pool := others(desk.saved):
+        return pool, "your saved homes"
+    if pool := others(desk.shown):
+        return pool, "the homes shown last"
+    if (
+        desk.filters
+        and desk.filters.deal == "sale"
+        and (pool := others([h.id for h in desk.catalog.search(desk.filters)]))
+    ):
+        return pool, "your last search"
+    alike = desk.catalog.similar(home, limit=12)
+    roomy = [h for h in alike if h.beds >= home.beds and h.sqft >= 0.9 * home.sqft]
+    return (roomy or alike)[:4], "similar homes"
+
+
+def _not_counted(home: Home, rival: Home, wants: tuple[decide.Priorities, ...]) -> list[str]:
+    """Differences between two homes that no figure includes, so that nobody reads the limit as the whole story."""
+    left_out = []
+    space = home.sqft - rival.sqft
+    if abs(space) >= 100 and not any(want.space_value for want in wants):
+        left_out.append(
+            f"{home.address} has {abs(space):,} sqft {'more' if space > 0 else 'less'} space, which isn't counted."
+        )
+    if not any(want.places for want in wants):
+        left_out.append("Travel isn't counted, because no regular places are saved.")
+    return left_out
+
+
+def build_offer(
+    desk: Desk,
+    home: Home,
+    against: list[str],
+    price: int | None = None,
+    credit: int | None = None,
+    rate: float | None = None,
+) -> dict:
+    """The figures behind both the tool and the API's dials."""
+    if home.deal != "sale":
+        raise ToolError(f"{home.address} is for rent, and this only works for homes for sale.")
+    if price is not None and not home.price / 4 <= price <= home.price * 3:
+        raise ToolError(
+            f"${price:,} is too far from the asking price of ${home.price:,} to work with. Check the amount."
+        )
+    if against:
+        pool = [h for h in map(desk.home, against) if h.id != home.id]
+        basis = "the home you named" if len(pool) == 1 else "the homes you named"
+        if not pool or any(h.deal != "sale" for h in pool):
+            raise ToolError("Compare it with at least one other home for sale.")
+    else:
+        pool, basis = _alternatives(desk, home)
+    assumed = desk.assumptions()
+    wants = (desk.priorities(), *([desk.partner_priorities()] if desk.profile.partner else []))
+    limit = desk.profile.monthly_limit
+    roomiest = max(h.sqft for h in [home, *pool])
+    quick = Maps(live=False) if desk.maps.live else desk.maps
+    sides = [offer.side(h, wants, assumed, quick, roomiest) for h in pool]
+    best = min(sides, key=lambda s: (bool(limit) and s.monthly > limit, s.total, s.home.id)).home
+    mine, rival = (offer.side(h, wants, assumed, desk.maps, roomiest) for h in (home, best))
+    top = offer.ceiling(mine, rival, assumed, limit)
+    at = price or home.price
+    saved = round(offer.loan_cost(home.price, assumed) - offer.loan_cost(at, assumed))
+    asked = [name for name, value in (("price", price), ("credit", credit), ("rate", rate)) if value]
+    credit = credit or round(at * offer.USUAL_CREDIT / 1000) * 1000 or 1000
+    lower = rate if rate is not None else round(assumed.rate - offer.USUAL_CUT, 2)
+    if lower >= assumed.rate:
+        raise ToolError(f"{lower:g}% is not lower than the {assumed.rate:g}% used here, so it would save nothing.")
+    ahead = round(rival.total - mine.total + saved)
+    return {
+        "type": "offer",
+        "home": home.as_dict(),
+        "rival": {
+            "home": best.as_dict(),
+            "monthly": rival.monthly,
+            "over_limit": bool(limit) and rival.monthly > limit,
+        },
+        "basis": basis,
+        "limit": top.price,
+        "held_by": top.held_by,
+        "monthly_limit": limit,
+        "range": [top.low, top.high],
+        "price": at,
+        "down_payment": round(money.down_payment(at, assumed)),
+        "monthly": mine.monthly - saved,
+        "ahead": ahead,  # dollars a month, all in, by which the home beats the rival at this price
+        "gaps": {
+            "money": rival.monthly - mine.monthly + saved,
+            "time": round(rival.time - mine.time),
+            "wishes": round(rival.lacking - mine.lacking),
+        },
+        "not_counted": _not_counted(home, best, wants),
+        "credit": credit,
+        "credit_most": offer.most_credit(at, assumed),
+        "rate": assumed.rate,
+        "ways": [w | {"ahead": ahead + w["monthly"]} for w in offer.ways(at, credit, lower, assumed)],
+        "asked": asked,  # what the user named; the rest are examples
+        "notes": [*offer.notes(assumed), *assumed.notes()],
+    }
+
+
+def _offer_text(home: Home, block: dict) -> str:
+    rival = block["rival"]["home"]["address"]
+    lines = [offer_summary(block)]
+    low, high = block["range"]
+    if block["limit"] and low and high:
+        lines.append(f"In 8 of 10 tests of the assumptions the limit fell between ${low:,} and ${high:,}.")
+    gaps = [
+        f"{label} {'favors ' + (home.address if value > 0 else rival)} by ${abs(value):,} a month"
+        for label, value in zip(
+            ("full monthly cost", "travel time", "wishes and space"), block["gaps"].values(), strict=True
+        )
+        if value
+    ]
+    if gaps:
+        lines.append(f"At ${block['price']:,}: " + "; ".join(gaps) + ".")
+    lines += block["not_counted"]
+    if block["basis"] == "similar homes":
+        lines.append(
+            "The user hasn't said which other homes they would consider. Saving some makes this more accurate."
+        )
+    for way in block["ways"]:
+        lines.append(way_text(way, block["credit"]))
+    if block["credit"] > block["credit_most"]:
+        lines.append(
+            f"That credit is above the ${block['credit_most']:,} most loans allow with this down payment. A price cut has no such limit."
+        )
+    lines.append("This is a ceiling for this user. It is not the market value, and not advice on what to offer.")
+    return "\n".join(lines)
+
+
+def offer_summary(block: dict) -> str:
+    """The main finding, in words fit for the user."""
+    home, rival, limit = block["home"], block["rival"]["home"], block["limit"]
+    against = f"your next-best option, {rival['address']} (from {block['basis']})"
+    if block["held_by"] == "limit":
+        text = (
+            f"{home['address']} fits your ${block['monthly_limit']:,} monthly limit up to a price of ${limit:,}."
+            if limit
+            else f"No price brings {home['address']} within your ${block['monthly_limit']:,} monthly limit."
+        )
+    elif limit is None:
+        text = f"No price makes {home['address']} better for you than {against}."
+    elif limit >= home["price"]:
+        text = f"{home['address']} is worth up to ${limit:,} to you, against {against}. The asking price is ${home['price']:,}."
+    else:
+        text = f"{home['address']} would have to cost ${limit:,} or less to beat {against}. The asking price is ${home['price']:,}."
+    if block["price"] != home["price"]:
+        ahead = block["ahead"]
+        text += f" At ${block['price']:,} it is ${abs(ahead):,} a month {'better' if ahead >= 0 else 'worse'} for you than that home, all in."
+    return text
+
+
+def way_text(way: dict, credit: int) -> str:
+    match way["kind"]:
+        case "price":
+            down = f" and takes ${way['cash']:,} less down" if way["cash"] else ""
+            return f"${credit:,} off the price saves ${way['monthly']:,} a month{down}."
+        case "points":
+            left = f", with ${way['cash']:,} left for closing costs" if way["cash"] else ""
+            return f"Seller credit of ${credit:,} spent on a lower rate, about {way['rate']:g}%, saves ${way['monthly']:,} a month{left}."
+        case "closing":
+            return f"The same credit spent on closing costs saves ${way['cash']:,} in cash and nothing each month."
+        case _:
+            return f"A rate of {way['rate']:g}% would save ${way['monthly']:,} a month."
+
+
 def _typical_rent(desk: Desk, home: Home | None) -> tuple[int, str]:
     rentals = [h for h in desk.catalog.homes if h.deal == "rent"]
     if home:
@@ -968,6 +1170,10 @@ class Decline(Args):
 
 
 def decline(desk: Desk, args: Decline) -> Result:
+    if args.topic in ("valuation", "investment", "legal") and guard.asks_offer(desk.message):
+        raise ToolError(
+            "This can be answered: call offer_limit for the home they mean. It gives their own limit, not market value."
+        )
     return Result(guard.REPLIES[args.topic], final=True)
 
 
@@ -987,6 +1193,7 @@ TOOLS = {
     "rank_homes": Tool(rank_homes, RankHomes, "Rank homes from best to worst for this user, or for a couple when a partner is known, by full monthly cost and travel time. Use it for best, which should I pick, trade-offs, worth it, and what-if questions.", "Weighing cost against time"),
     "prefer_home": Tool(prefer_home, PreferHome, "Record that the user likes one home more than another, to learn what they value.", "Learning from your choice"),
     "rent_or_buy": Tool(rent_or_buy, RentOrBuy, "Compare the total cost of buying a home with renting, year by year.", "Comparing buying with renting"),
+    "offer_limit": Tool(offer_limit, OfferLimit, "The most a home for sale is worth to this user against their next-best option, and what a price cut, seller credit or lower rate would save. Use it for how much to offer, the most they should pay, what a home is worth to them, seller credits and points.", "Working out your limit"),
     "monthly_cost": Tool(monthly_cost, MonthlyCost, "Monthly cost or mortgage payment of a home or a price.", "Working out the monthly cost"),
     "affordability": Tool(affordability, Affordability, "How much home someone can afford, from income, debts and savings.", "Working out what fits"),
     "mortgage_rates": Tool(mortgage_rates, NoArgs, "Current average mortgage rates.", "Checking rates"),
@@ -998,7 +1205,7 @@ TOOLS = {
     "set_priorities": Tool(set_priorities, SetPriorities, "Remember nice-to-haves, a monthly limit, the down payment or what an hour is worth.", "Updating your priorities"),
     "save_home": Tool(save_home, SaveHome, "Save a home to the user's list, or take it off.", "Updating saved homes"),
     "list_saved": Tool(list_saved, NoArgs, "The homes the user saved.", "Opening saved homes"),
-    "decline": Tool(decline, Decline, "Use instead of answering when a message is about legal, tax or investment advice, what a home is worth, school ratings, safety, who lives in an area, contacting an agent, selling a home, places outside the Austin area, or anything that isn't about finding a home.", "Thinking"),
+    "decline": Tool(decline, Decline, "Use instead of answering when a message is about legal, tax or investment advice, a home's market value, school ratings, safety, who lives in an area, contacting an agent, selling a home, places outside the Austin area, or anything that isn't about finding a home.", "Thinking"),
 }  # fmt: skip
 
 

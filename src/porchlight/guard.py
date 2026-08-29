@@ -185,6 +185,12 @@ _BUY_WINS = re.compile(r"\b(?:buying|owning)" + _WINS, re.I)
 _RENT_WINS = re.compile(r"\brenting" + _WINS, re.I)
 
 
+_OFFER_ADVICE = re.compile(
+    r"\b(?:you should|I(?:'d| would)? (?:suggest|recommend|advise)|try|consider) (?:to )?(?:offer|bid|start)\w*", re.I
+)
+_MARKET_CLAIM = re.compile(
+    r"\b(?:market value|fair(?:ly)? pric\w+|fair value|over-?priced|under-?priced|bargain|(?:good|great) deal)\b", re.I
+)
 _SUPERLATIVES = [
     (r"\b(?:most|longest) (?:\w+ )?(?:travel|commute|driv)", "hours", max, "the most travel"),
     (r"\b(?:least|shortest|lowest) (?:\w+ )?(?:travel|commute|driv)", "hours", min, "the least travel"),
@@ -217,6 +223,16 @@ def check_conclusion(answer: str, blocks: list[dict]) -> list[str]:
                 problems.append(f"The result ranks {leader} first. Say that before naming other homes.")
             if named == {next(iter(ranked.values()))}:
                 problems += _false_superlatives(answer, block["homes"])
+        elif block["type"] == "offer":
+            if _OFFER_ADVICE.search(answer) or _MARKET_CLAIM.search(
+                re.sub(r"\b(?:not|isn't|never|rather than)\b[^.;]*", "", answer)
+            ):
+                problems.append(
+                    "Give the figure as the most the home is worth to this user. Don't tell them what to offer, and don't"
+                    " call a home a bargain, overpriced or fairly priced."
+                )
+            if block["limit"] and not block["asked"] and not any(_close(n, block["limit"]) for n in numbers(answer)):
+                problems.append(f"Say the limit: ${block['limit']:,}.")
         elif block["type"] == "horizon":
             turns = {year for year in block["break_even"].values() if year}
             if not turns and _BUY_WINS.search(answer) and not _RENT_WINS.search(answer):
@@ -272,11 +288,28 @@ def strayed(message: str, answer: str, chatting: bool) -> bool:
     return not (chatting and _HOME_WORDS.search(answer))
 
 
+_ASKS_OFFER = re.compile(
+    r"\bworth to (?:me|us)\b|\b(?:the )?most (?:that )?(?:I|we)(?:'d| should| would| could)? (?:pay|offer|bid)\b"
+    r"|\b(?:how much|what) (?:should|could|would|do|can) (?:I|we) (?:offer|bid)\b|\bhow (?:much|high) should (?:I|we) (?:pay|go|bid)\b"
+    r"|\b(?:top|max|maximum|highest|walk[- ]away) (?:price|offer|bid)\b|\bseller(?:'s)? (?:credit|concession)s?\b"
+    r"|\boverpay(?:ing)?\b|\b(?:if|should) (?:I|we) (?:offer|bid)(?:ed)?\b|\b(?:buy ?down|discount points)\b"
+    r"|\b(?:knocks?|takes?|cuts?|drops?) \$?[\d,]+k? off\b",
+    re.I,
+)
+_MARKET = re.compile(r"\b(?:market value|apprais\w*|comps?|comparable sales|worth on the market)\b", re.I)
+
+
+def asks_offer(message: str) -> bool:
+    """Whether someone asks what a home is worth to them or how far to go, rather than for its market value."""
+    message = message.replace("\u2019", "'")
+    return bool(_ASKS_OFFER.search(message)) and not _MARKET.search(message)
+
+
 # Questions that one tool answers best, and what to tell a model that skipped it.
 _NEEDS = [
     (
         re.compile(r"\b(?:what if|(?:is|are|which|what|find|show)\b.{0,60}\bbest\b|which (?:one )?(?:should|would) (?:i|we)|worth it)", re.I),
-        {"rank_homes", "compare_homes", "monthly_cost", "rent_or_buy", "affordability", "nearby", "decline"},
+        {"rank_homes", "compare_homes", "monthly_cost", "rent_or_buy", "affordability", "nearby", "offer_limit", "decline"},
         "The user asked what is best for them. Call rank_homes with their conditions, then answer from its result.",
     ),
 ]  # fmt: skip
@@ -285,13 +318,17 @@ _NEEDS = [
 _ASKS_SAVED = re.compile(r"\bwhat (?:have I|did I|homes have I) saved?\b|\b(?:show|list|see) (?:me )?my saved\b", re.I)
 
 
-def skipped_lookup(message: str, ran: list[dict], catalog: Catalog) -> tuple[str, dict] | None:
+def skipped_lookup(
+    message: str, ran: list[dict], catalog: Catalog, page_home: str | None = None
+) -> tuple[str, dict] | None:
     """The tool and arguments for a fact the model answered without looking up. Told to look, small models often guess again."""
     names = {tool["name"] for tool in ran}
     if _ASKS_SAVED.search(message) and not names & {"list_saved", "rank_homes", "compare_homes"}:
         return "list_saved", {}
+    home = next(filter(None, map(catalog.find, re.findall(r"\bPL-\d+\b", message, re.I))), None)
+    if asks_offer(message) and "offer_limit" not in names and (home or page_home):
+        return "offer_limit", {"home": home.id if home else page_home}
     if not names:
-        home = next(filter(None, map(catalog.find, re.findall(r"\bPL-\d+\b", message, re.I))), None)
         return ("show_home", {"home": home.id}) if home else None
     if not names & {"find_homes", "rank_homes", "affordability"}:
         for tool in ran:

@@ -44,19 +44,19 @@ def stress(ranked: list[Scored], want: Priorities, a: Assumptions, seed: int = 1
         shared = {"rate": rng.gauss(0, 1), "hour": rng.gauss(0, 1), "traffic": rng.gauss(0, 1)}
         rate = max(0.5, a.rate + RATE_POINTS * shared["rate"])
         tax = max(0.0, a.property_tax + TAX_POINTS * rng.gauss(0, 1))
-        hour = want.hour_value * _spread(HOUR_SPREAD, shared["hour"])
-        slow = _spread(TRAFFIC_SPREAD, shared["traffic"])
+        hour = want.hour_value * spread(HOUR_SPREAD, shared["hour"])
+        slow = spread(TRAFFIC_SPREAD, shared["traffic"])
         best, lowest = None, float("inf")
         for s in homes:
-            upkeep = _spread(UPKEEP_SPREAD, rng.gauss(0, 1))
+            upkeep = spread(UPKEEP_SPREAD, rng.gauss(0, 1))
             drawn = replace(
                 a,
                 rate=rate,
                 property_tax=tax,
-                insurance=a.insurance * _spread(INSURANCE_SPREAD, rng.gauss(0, 1)),
+                insurance=a.insurance * spread(INSURANCE_SPREAD, rng.gauss(0, 1)),
                 upkeep_house=a.upkeep_house * upkeep,
                 upkeep_shared=a.upkeep_shared * upkeep,
-                utilities_per_sqft=a.utilities_per_sqft * _spread(UTILITY_SPREAD, rng.gauss(0, 1)),
+                utilities_per_sqft=a.utilities_per_sqft * spread(UTILITY_SPREAD, rng.gauss(0, 1)),
             )
             cost = sum(housing_cost(s.home, drawn).values()) + s.parts.get("Driving", 0)
             cost += s.hours * slow * hour + s.lacking
@@ -67,7 +67,7 @@ def stress(ranked: list[Scored], want: Priorities, a: Assumptions, seed: int = 1
     return Robustness(DRAWS, {home: round(count / DRAWS, 3) for home, count in wins.items()}, _hinge(history))
 
 
-def _spread(deviation: float, z: float) -> float:
+def spread(deviation: float, z: float) -> float:
     """A factor around 1, never negative."""
     return 2.718281828 ** (deviation * z)
 

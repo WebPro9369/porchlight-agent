@@ -42,6 +42,7 @@ _SPOTS: list[tuple[str, str, str]] = [
     (r"\b(?:find|show me|show|looking for)\b(?! (?:me )?similar)[^.?!]*\b(?:homes?|houses?|condos?|townhouses?|apartments?|rentals?|beds?|bedrooms?)\b", "Find homes", "find_homes"),
     (r"\bsimilar\b", "Find similar homes", "similar_homes"),
     (r"\b(?:rent(?:ing)? or buy(?:ing)?|buy(?:ing)? or rent(?:ing)?|(?:beats?|compared (?:with|to)) renting)\b", "Compare renting with buying", "rent_or_buy"),
+    (r"\bworth to (?:me|us)\b|\bmost (?:I|we) should (?:pay|offer|bid)\b|\b(?:how much|what) should (?:I|we) (?:offer|bid)\b|\bseller credit\b", "Work out your limit", "offer_limit"),
     (r"\bmonthly (?:cost|payment)|\bcost (?:me |us )?(?:a|per|each|every) month", "Work out the monthly cost", "monthly_cost"),
     (r"\bafford\b", "Work out what you can afford", "affordability"),
     (r"\b(?:mortgage|interest) rates?\b|\brates (?:today|now|are)\b|\b(?:today's|current) rates?\b|\bwhat (?:are|is) (?:the )?rates?\b", "Check mortgage rates", "mortgage_rates"),
@@ -84,7 +85,11 @@ class Plan:
 
     def before(self, tool: str) -> list[Step]:
         """Open steps that must come before this tool."""
-        return [s for s in self.open() if s.tool in FIRST] if tool in ("rank_homes", "compare_homes") else []
+        return (
+            [s for s in self.open() if s.tool in FIRST]
+            if tool in ("rank_homes", "compare_homes", "offer_limit")
+            else []
+        )
 
     def open(self) -> list[Step]:
         return [step for step in self.steps if not step.done]

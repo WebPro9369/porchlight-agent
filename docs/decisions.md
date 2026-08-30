@@ -23,6 +23,27 @@ Compares the total spent by the end of each year for 15 years, if the home were 
 tax, insurance, upkeep, and what the down payment could have earned elsewhere, less what the sale would return. Nobody knows what
 prices will do, so the answer is given for 0%, 2% and 4% yearly growth side by side, and never as one forecast.
 
+## Your limit on a home (`offer`)
+
+The most a home is worth to you is the price at which your best other option becomes the better choice, counting monthly cost, travel
+and missing wishes just as a ranking does. With a monthly limit set, the lower of the two prices counts. This is not a market value:
+it says when to walk away, not what the seller will take or what to offer.
+
+- **The other option** comes from the homes you name, or else your saved homes, the homes shown last, your last search, or similar
+  homes. The answer says which.
+- **Only the loan follows the price.** Tax, insurance and upkeep stay at what they are for the asking price, because a discount
+  doesn't change what the tax office thinks or what a roof costs. So a dollar off the price saves less each month than you might expect.
+- **The range** comes from 400 draws of rates, tax, repairs and traffic, as for rankings. Eight in ten fall inside it.
+- **What isn't counted is said,** such as extra space when you haven't given it a value.
+
+Money from the seller can lower the price, pay for a lower rate, or pay closing costs, and the three are shown side by side. One
+[point](https://www.consumerfinance.gov/ask-cfpb/what-are-discount-points-en-136/) costs 1% of the loan. That it lowers the rate by
+0.25 is only a common example, and lenders differ. The largest credit shown follows
+[Fannie Mae's limits](https://selling-guide.fanniemae.com/sel/b3-4.1-02/interested-party-contributions-ipcs).
+
+A small model retold these figures wrongly in testing, so when a message asks only about an offer, the answer is written from the
+result and the model isn't asked to put it in words.
+
 ## Several requests at once (`planner`)
 
 "I work at the Capitol. Which 3-bed is best? And what are rates today?" is three jobs. Common jobs are spotted by rules. If a

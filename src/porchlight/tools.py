@@ -757,7 +757,7 @@ def offer_answer(block: dict) -> str:
         ahead = block["ahead"]
         lines.append(
             f"At ${block['price']:,}, {home} would be ${abs(ahead):,} a month {'better' if ahead >= 0 else 'worse'} for you"
-            f" than {rival}, counting cost, travel and wishes."
+            f" than {rival}, all in."
         )
     lines.append(offer_summary(block))
     if not block["asked"] and block["held_by"] == "rival":

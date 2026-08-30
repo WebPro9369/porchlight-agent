@@ -36,6 +36,7 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 | What-ifs | "What if I only go in once a week?" "What if I put 10% down?" |
 | Two people | "I work downtown and my partner works at Dell in Round Rock. Which home suits us both?" |
 | Rent or buy | "Would I be better off renting? I might stay five years" |
+| Your limit on a home | "What's the most I should pay for the first one?" "What would a $10,000 seller credit save me?" |
 | Your taste | "I'd rather have PL-110 than PL-102" |
 | Several things | "Save the first one, find similar homes and tell me today's rates" |
 | Costs | "What would this cost me each month on a 15-year loan?" |
@@ -49,11 +50,13 @@ Behind those answers:
   to you, with a range. Ten choices bring the typical error to 15% in simulation. [How](docs/learning.md)
 - **It says how solid an answer is.** Every ranking is tested 400 times against different rates, repairs and traffic: "best in 82 of
   100 tests". [How](docs/decisions.md)
+- **It works out your limit, not the market's.** The most a home is worth to you is the price at which your best other option becomes
+  the better choice. [How](docs/decisions.md)
 - **It finishes what you asked.** A message with several requests becomes steps, and an answer that skips one goes back.
 - **It takes your listings.** Import a CSV or JSON file with standard RESO field names. [How](docs/listings.md)
 - **It runs on the model you choose:** Ollama, any OpenAI-compatible server, or Claude. [How](docs/models.md)
 
-It declines legal, tax and investment questions, won't value a home, and never describes an area by who lives there.
+It declines legal, tax and investment questions, won't estimate a home's market value, and never describes an area by who lives there.
 
 ## How it stays honest
 
@@ -94,7 +97,7 @@ and shows how to put a copy online.
 .venv/bin/porchlight eval  # conversations with the real model
 ```
 
-With `qwen3:8b` on a laptop, 67 of the 68 conversations used during development pass. A set held back until the end scored 26 of 29,
+With `qwen3:8b` on a laptop, 73 of the 74 conversations used during development pass. A set held back until the end scored 26 of 29,
 and its failures have been worked on since. [Every failure is listed](docs/evals.md), along with problems the checks missed.
 
 ## Data

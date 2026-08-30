@@ -153,6 +153,7 @@ def notes(a: Assumptions) -> list[str]:
         f"Only the loan changes with the price. Tax, insurance and upkeep stay as they are at the asking price. {down}",
         f"One point costs {POINT_COST:.0%} of the loan and is taken to lower the rate by {POINT_CUT:g}, at most {MOST_POINTS} points."
         " Lenders differ, so ask for a quote. Points only pay off if you keep the loan long enough.",
+        "A credit can only pay for closing costs and points, so anything above those is lost.",
         "The credit limit is Fannie Mae's for a home you live in: 3%, 6% or 9% of the price, depending on the down payment."
         " Other loans have their own.",
     ]

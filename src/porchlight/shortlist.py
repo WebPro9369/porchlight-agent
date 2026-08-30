@@ -118,22 +118,27 @@ def _gap(shared: SharedList, home: Home, catalog: Catalog, monthly: dict[str, in
         return None
     other = catalog.find(min(liked, key=lambda h: (abs(catalog.find(h).price - home.price), h)))
     gap, room = monthly[home.id] - monthly[other.id], home.sqft - other.sqft
-    parts = [f"costs ${abs(gap):,} {'more' if gap > 0 else 'less'} a month"] if gap else []
+    # What it lacks comes first: that is likelier to be behind a no.
+    worse, better = [], []
+    if gap:
+        (worse if gap > 0 else better).append(f"costs ${abs(gap):,} {'more' if gap > 0 else 'less'} a month")
     if abs(room) >= 100:
-        parts.append(f"has {abs(room):,} sqft {'more' if room > 0 else 'less'} space")
-    if home.beds != other.beds:
-        count = abs(home.beds - other.beds)
-        parts.append(f"has {count} {'more' if home.beds > other.beds else 'fewer'} bedroom{'s' * (count > 1)}")
+        (better if room > 0 else worse).append(f"has {abs(room):,} sqft {'more' if room > 0 else 'less'} space")
+    if beds := home.beds - other.beds:
+        count = "one" if abs(beds) == 1 else abs(beds)
+        words = f"has {count} {'more' if beds > 0 else 'fewer'} bedroom{'s' * (abs(beds) > 1)}"
+        (better if beds > 0 else worse).append(words)
     if lacks := [f for f in other.features if f not in home.features][:3]:
-        parts.append(f"doesn't list {_and(lacks, 'or')}")
-    if not parts:
+        worse.append(f"doesn't list {_and(lacks, 'or')}")
+    if not worse and not better:
         return None
+    text = ", but ".join(_and(side) for side in (worse, better) if side)
     wants = "you want" if against_me else f"{shared.partner.name} wants"
-    return f"Compared with {other.address}, which {wants}, it {_and(parts)}."
+    return f"Compared with {other.address}, which {wants}, it {text}."
 
 
-def answer(block: dict) -> str:
-    """Where the two of them stand, in a few sentences."""
+def answer(block: dict, explain: bool = True) -> str:
+    """Where the two of them stand, in a few sentences. A page that shows each explanation beside its home can leave them out."""
     rows, name = block["homes"], block["partner"]
     if not rows:
         return "Your shared list has no homes on it yet."
@@ -146,7 +151,7 @@ def answer(block: dict) -> str:
         for row in split[:2]:
             who = f"you want it and {name} doesn't" if row["mine"] == "yes" else f"{name} wants it and you don't"
             subject = f"On {row['home']['address']}, {who}." if len(split) > 1 else f"{who[0].upper()}{who[1:]}."
-            lines.append(f"{subject} {row['gap']}" if row["gap"] else subject)
+            lines.append(f"{subject} {row['gap']}" if explain and row["gap"] else subject)
     if both := by_state["both"]:
         lines.append(f"You both want {_names(both)}.")
     if maybe := by_state["maybe"]:

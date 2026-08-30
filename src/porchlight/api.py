@@ -552,7 +552,7 @@ def _shared(shared: SharedList, block: dict) -> dict:
         )
     return {
         **block,
-        "summary": shortlist.answer(block),
+        "summary": shortlist.answer(block, explain=False),
         "started_it": shared.started_it,
         "invited_until": shared.invited_until and shared.invited_until.isoformat(timespec="seconds"),
         "homes": [row | {"comments": said.get(row["home"]["id"], [])} for row in block["homes"]],

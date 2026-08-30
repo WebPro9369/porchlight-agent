@@ -155,7 +155,9 @@ def answer(block: dict) -> str:
         lines.append("Every home on the list has a no from at least one of you and no yes.")
     waiting = sum(r["they_voted"] for r in by_state["you"])
     if waiting:
-        lines.append(f"{name} has voted on {_homes(waiting)} that you haven't. You'll see those votes after yours.")
+        lines.append(
+            f"{name} has voted on {_homes(waiting)} that you haven't. You'll see {'that vote' if waiting == 1 else 'those votes'} after yours."
+        )
     elif by_state["you"]:
         lines.append(f"You still have {_homes(len(by_state['you']))} to vote on.")
     if by_state["them"]:

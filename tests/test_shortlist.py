@@ -126,6 +126,13 @@ def test_a_tour_can_use_the_homes_both_want(desk):
     assert tools.run(desk, "plan_tour", {}).failed
 
 
+def test_a_ranking_of_the_homes_both_want_has_no_others(desk):
+    desk.shared = shared({"PL-101": ("yes", "yes"), "PL-104": ("yes", "no"), "PL-110": ("yes", "yes")})
+    desk.message = "Which of the ones we both want is best for me?"
+    block = tools.run(desk, "rank_homes", {"homes": ["PL-104", "PL-101"]}).block
+    assert {h["home"]["id"] for h in block["homes"]} == {"PL-101", "PL-110"}
+
+
 # What counts as a question about the list
 @pytest.mark.parametrize(
     "text",

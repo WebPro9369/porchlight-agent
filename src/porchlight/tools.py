@@ -396,7 +396,9 @@ def rank_homes(desk: Desk, args: RankHomes) -> Result:
     everyone = [*desk.profile.places, *(desk.profile.partner.places if desk.profile.partner else [])]
     if args.trips is not None and all(p.trips == args.trips for p in everyone):
         args.trips = None  # Small models repeat what is already saved. That isn't a what-if.
-    if args.homes:
+    if agreed := _agreed(desk):
+        pool, label = agreed
+    elif args.homes:
         pool, label = list({h.id: h for h in map(desk.home, args.homes)}.values()), "the homes chosen"
     else:
         given = args.model_dump(exclude={"homes", "hour_value", "down_payment", "rate", "trips"}, exclude_defaults=True)
@@ -1270,19 +1272,23 @@ _POINTS = re.compile(
 )
 
 
+def _agreed(desk: Desk) -> tuple[list[Home], str] | None:
+    """The homes both people want, when the message is about their shared list. Small models pass others too."""
+    if not desk.shared or not guard.names_shared_homes(desk.message):
+        return None
+    for state, basis in (("both", "the homes you both want"), ("maybe", "the homes neither of you ruled out")):
+        if homes := [h for h in map(desk.catalog.find, desk.shared.in_state(state)) if h]:
+            return homes, basis
+    raise ToolError(
+        "No home on the shared list has a vote from both people without a no. Say that, and suggest voting first."
+    )
+
+
 def _to_visit(desk: Desk, refs: list[str]) -> tuple[list[Home], str]:
     """The homes to choose from, and where that list came from."""
     said = (desk.said or "").lower()
-    if desk.shared and guard.names_shared_homes(desk.message):
-        for states, basis in (
-            (("both",), "the homes you both want"),
-            (("maybe",), "the homes neither of you ruled out"),
-        ):
-            if homes := [h for h in map(desk.catalog.find, desk.shared.in_state(*states)) if h]:
-                return homes, basis
-        raise ToolError(
-            "No home on the shared list has a vote from both people without a no. Say that, and suggest voting first."
-        )
+    if agreed := _agreed(desk):
+        return agreed
     if not re.search(r"\bsaved\b", desk.message, re.I):
         pointed = desk.said is None or bool(_POINTS.search(desk.message)) or not guard.asks_tour(desk.message)
         picked = [

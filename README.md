@@ -103,7 +103,7 @@ and shows how to put a copy online.
 .venv/bin/porchlight eval  # conversations with the real model
 ```
 
-With `qwen3:8b` on a laptop, 80 of the 81 conversations used during development pass. A set held back until the end scored 26 of 29,
+With `qwen3:8b` on a laptop, 89 of the 90 conversations used during development pass. A set held back until the end scored 26 of 29,
 and its failures have been worked on since. [Every failure is listed](docs/evals.md), along with problems the checks missed.
 
 ## Data

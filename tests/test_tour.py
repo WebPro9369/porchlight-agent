@@ -135,6 +135,11 @@ def test_details_the_user_gave_are_kept(buyer):
     assert block["minutes"] == 180
 
 
+def test_a_time_given_as_the_starting_place(buyer):
+    block = ask(buyer, "I'd start at 9 am", start="9:00 am", time="Saturday").block
+    assert block["begin"] == 540 and block["start"] is None
+
+
 def test_homes_over_the_limit_are_left_out_unless_named(buyer):
     buyer.profile.monthly_limit = 5400
     block = ask(buyer, "Plan a tour of my saved homes").block
@@ -161,7 +166,10 @@ def test_no_booking_is_claimed(buyer):
     block = ask(buyer, "Plan a tour").block
     answer = tools.tour_answer(block)
     assert "Nothing is booked" in answer and guard.check_conclusion(answer, [block]) == []
-    assert guard.check_conclusion("I've scheduled your visits.", [block])
+    ends = " and ".join(block["stops"][i]["home"]["address"] for i in (0, -1))
+    assert guard.check_conclusion(f"Your tour takes in {ends}. You agree the times.", [block]) == []
+    assert guard.check_conclusion(f"I've scheduled {ends}.", [block])
+    assert guard.check_conclusion("The tour visits all your saved homes.", [block])
 
 
 # Knowing when to use it

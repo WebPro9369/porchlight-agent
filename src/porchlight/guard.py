@@ -243,8 +243,11 @@ def check_conclusion(answer: str, blocks: list[dict]) -> list[str]:
             if block["limit"] and not block["asked"] and not any(_close(n, block["limit"]) for n in numbers(answer)):
                 problems.append(f"Say the limit: ${block['limit']:,}.")
         elif block["type"] == "tour":
-            if _BOOKED.search(re.sub(r"\b(?:nothing|not|never|none|no)\b[^.;]*|n't\b[^.;]*", "", answer)):
+            if _BOOKED.search(re.sub(r"\b(?:nothing|not|never|none|no)\b[^.;]*|n't\b[^.;]*", "", answer, flags=re.I)):
                 problems.append("Nothing was booked. Say the user must agree the times themselves.")
+            first, last = block["stops"][0]["home"]["address"], block["stops"][-1]["home"]["address"]
+            if first not in answer or last not in answer:
+                problems.append(f"Say that the visits start at {first} and end at {last}, with the times.")
         elif block["type"] == "horizon":
             turns = {year for year in block["break_even"].values() if year}
             if not turns and _BUY_WINS.search(answer) and not _RENT_WINS.search(answer):

@@ -1240,6 +1240,8 @@ def _to_visit(desk: Desk, refs: list[str]) -> tuple[list[Home], str]:
 
 def plan_tour(desk: Desk, args: PlanTour) -> Result:
     said = (desk.said or "").lower()
+    if args.start and re.match(r"\s*\d{1,2}(?::\d\d)?\s*(?:[ap]\.?m\.?)?\s*$", args.start, re.I):
+        args.time, args.start = args.start, None  # "Start at 9" is a time, not a place.
     begin, until = (tour.read_time(t) if t else None for t in (args.time, args.finish_by))
     hours, each, start = args.hours, args.minutes_each, args.start
     if desk.said is not None:  # Small models fill in times and starting points that nobody mentioned.

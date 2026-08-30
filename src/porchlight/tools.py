@@ -1230,6 +1230,8 @@ def _to_visit(desk: Desk, refs: list[str]) -> tuple[list[Home], str]:
         ]  # fmt: skip
         if picked:
             return list(dict.fromkeys(picked)), "the homes you named"
+        if desk.page_home and re.search(r"\b(?:this|it|here)\b", desk.message, re.I):
+            return [desk.home(desk.page_home)], "the homes you named"
     for ids, basis in ((desk.saved, "your saved homes"), (desk.shown, "the homes shown last")):
         if homes := [h for h in map(desk.catalog.find, ids) if h]:
             return homes, basis

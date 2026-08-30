@@ -120,6 +120,13 @@ def test_homes_the_user_names(buyer):
     assert {s["home"]["id"] for s in block["stops"]} == {"PL-102", "PL-110"}
 
 
+def test_this_means_the_open_home(buyer):
+    buyer.page_home = "PL-102"
+    for refs in ([], ["this home"], ["PL-101"]):
+        block = ask(buyer, "What should I check at this home?", homes=refs).block
+        assert [s["home"]["id"] for s in block["stops"]] == ["PL-102"]
+
+
 def test_details_nobody_gave_are_dropped(buyer):
     block = ask(buyer, "Plan a tour", start="Dell", time="8 am", hours=2, minutes_each=15, finish_by="1 pm").block
     assert (block["start"], block["begin"], block["each"], block["minutes"]) == (None, tour.START, tour.EACH, None)

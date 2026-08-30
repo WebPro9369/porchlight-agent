@@ -9,7 +9,7 @@ import re
 from collections.abc import Generator, Iterator
 from dataclasses import dataclass, field
 
-from . import guard, learn, shortlist, tools, tour
+from . import guard, learn, report, shortlist, tools, tour
 from .model import Call, Model, Reply
 from .planner import FIRST, Plan, is_compound, make_plan, spot
 from .tools import Desk, Result
@@ -78,7 +78,7 @@ class Agent:
             turn.text = guard.REPLIES[topic]
         else:
             yield from self._think(turn, desk, message, history[-HISTORY:], page)
-        if any(block["type"] in ("ranking", "together", "comparison") for block in turn.blocks):
+        if any(block["type"] in ("ranking", "together", "comparison", "report") for block in turn.blocks):
             turn.blocks = [b for b in turn.blocks if b["type"] != "homes"]  # The ranking replaces the plain list.
         profiles = [b for b in turn.blocks if b["type"] == "profile"]
         turn.blocks = [b for b in turn.blocks if b["type"] != "profile" or b is profiles[-1]]  # Only where it ended up.
@@ -118,6 +118,8 @@ class Agent:
         hidden = () if about_offer or not desk.filters else ("offer_limit",)
         if desk.shared is None and not guard.asks_shared(message):
             hidden += ("shared_list",)
+        if not guard.asks_report(message):
+            hidden += ("decision_report",)
         specs, used = tools.specs(hidden), set()
         rejected = reminded = held = looked = False
 
@@ -154,7 +156,12 @@ class Agent:
             # Asked to change a tour, a small model may repeat the old one and say it changed.
             touring = any(tools.TOUR_CLOSE in m["content"] for m in history[-1:])
             change = tour.read_change(message) if touring and not names else {}
-            known = change or guard.asks_tour(message) or guard.asks_shared(message, desk.partner_on_list)
+            known = (
+                change
+                or guard.asks_report(message)
+                or guard.asks_tour(message)
+                or guard.asks_shared(message, desk.partner_on_list)
+            )
             if not names and not known:
                 topic = guard.refusal_topic(reply.text)
                 if topic is None and guard.strayed(message, reply.text, bool(history)):
@@ -217,7 +224,11 @@ class Agent:
         return reply
 
     def _plan(self, turn: Turn, message: str, situation: str) -> Plan | None:
-        about = {name: tool.about for name, tool in tools.TOOLS.items() if name not in ("decline", "shared_list")}
+        about = {
+            name: tool.about
+            for name, tool in tools.TOOLS.items()
+            if name not in ("decline", "shared_list", "decision_report")
+        }
         with turn.trace.span("model", self.model.name) as span:
             plan, reply = make_plan(self.model, message, situation, about)
             span |= {
@@ -317,6 +328,8 @@ def fallback(turn: Turn) -> str:
             return tools.tour_answer(block)
         case "shortlist":
             return shortlist.answer(block)
+        case "report":
+            return report.answer(block)
         case "cost" | "home":
             title = block["title"] if block["type"] == "cost" else block["home"]["address"]
             return f"{title} costs about ${block['cost']['total']:,} a month in all."
@@ -404,6 +417,8 @@ def follow_ups(desk: Desk, turn: Turn) -> list[str]:
         "profile": ["Which homes are best for me?", "Show me homes under $500,000", "What can I afford?"],
         "tour": ["What if I only have 2 hours?", "Start from the Texas Capitol at 9 am", "Which of these is best for me?"],
         "shortlist": ["Plan a tour of the homes we both want", "Which of these is best for me?", "Compare the first two"],
+        "report": ["What if I only commute twice a week?" if places else "I work at the Texas Capitol, 5 days a week",
+                   "Compare the first two", "What is the first one worth to me?"],
         "saved": ["Show my saved homes", "Plan a tour of my saved homes", "Show me similar homes"],
     }.get(kind, ["Show me 3-bed homes under $500,000", "What can I afford?", "Find me a 2-bed rental near the Capitol"])  # fmt: skip
     return ideas[:3]

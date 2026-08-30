@@ -18,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import decide, learn, shortlist, tools, tour
+from . import decide, document, learn, shortlist, tools, tour
 from .agent import Agent, Turn
 from .catalog import FEATURES, KINDS, SORTS, Catalog, Filters
 from .config import Settings
@@ -99,6 +99,18 @@ class TourRequest(BaseModel):
     begin: int = Field(tour.START, ge=0, le=22 * 60, description="minutes after midnight")
     each: int = Field(tour.EACH, ge=10, le=180, description="minutes in each home")
     minutes: int | None = Field(None, ge=10, le=16 * 60, description="time available")
+
+
+class ReportRequest(BaseModel):
+    """The decision on one page, without the model. Nothing is saved."""
+
+    model_config = ConfigDict(extra="forbid")
+    homes: list[str] = Field(
+        default_factory=list, max_length=tools.MOST_REPORTED, description="the saved homes when empty"
+    )
+    about: str | None = Field(
+        None, max_length=20, description="one of the homes, which always gets a place on the page"
+    )
 
 
 # Letters, so a name reads as a name wherever it is shown.
@@ -311,6 +323,29 @@ def create_app(settings: Settings | None = None, model: Model | None = None, sto
             )
         except tools.ToolError as error:
             raise HTTPException(422, str(error)) from error
+
+    def report_for(request: ReportRequest, who: int) -> dict:
+        desk = desk_for(who)
+        basis = "the homes you named" if request.homes else "your saved homes"
+        homes = [a_home(h) for h in request.homes] or [h for h in map(catalog.find, desk.saved) if h]
+        about = a_home(request.about) if request.about else None
+        if about and about not in homes:
+            raise HTTPException(422, "The home in `about` must be one of the homes.")
+        try:
+            return tools.build_report(desk, homes, basis, about)
+        except tools.ToolError as error:
+            raise HTTPException(422, str(error)) from error
+
+    @app.post("/v1/report")
+    def report(request: ReportRequest, who: Visitor) -> dict:
+        return report_for(request, who)
+
+    @app.post("/v1/report.pdf", response_class=Response, responses={200: {"content": {"application/pdf": {}}}})
+    def report_pdf(request: ReportRequest, who: Visitor) -> Response:
+        """The same report as a PDF of one Letter page."""
+        drawn = document.one_page(report_for(request, who), sample=not settings.listings)
+        headers = {"Content-Disposition": 'attachment; filename="porchlight-report.pdf"', "Cache-Control": "no-store"}
+        return Response(drawn, media_type="application/pdf", headers=headers)
 
     # Learning from choices
     @app.get("/v1/learning")

@@ -8,11 +8,13 @@ markup and no layout.
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Annotated, Any, Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
 
-from . import decide, guard, horizon, money, offer, robust, shortlist, together, tour
+from . import decide, guard, horizon, money, offer, report, robust, shortlist, together, tour
 from .catalog import FEATURES, KINDS, SORTS, Catalog, Filters, Home, load_json
 from .geo import MAP_SOURCE, NEARBY_KINDS, Maps, Spot, crow_miles, estimate
 from .learn import HOUR, SPACE, Choice, Learned, describe, learn
@@ -1493,6 +1495,206 @@ def _tour_text(block: dict) -> str:
     return "\n".join(lines)
 
 
+class DecisionReport(Args):
+    homes: Words = Field(
+        default_factory=list, description="ids to put in the report, only if they said which; leave out for saved homes"
+    )
+
+
+REPORT_POOL = 12  # homes that are ranked again for every change that is tried
+
+
+def decision_report(desk: Desk, args: DecisionReport) -> Result:
+    homes, basis, about = _to_report(desk, args.homes)
+    block = build_report(desk, homes, basis, about)
+    desk.shown = [row["home"]["id"] for row in block["homes"]]
+    text = report.answer(block)
+    if re.search(r"\b(?:e-?mail|send|text)\b", desk.message, re.I):
+        text = f"I can't send it for you. {text}"
+    sale = block["homes"][0]["home"]["deal"] == "sale"
+    return Result(text, block, [_rate_source()] if sale else [], say=text)
+
+
+def _to_report(desk: Desk, refs: list[str]) -> tuple[list[Home], str, Home | None]:
+    """The homes to compare, where that list came from, and the one home it is about, if it is about one."""
+    if agreed := _agreed(desk):
+        return *agreed, None
+    said = desk.message.lower()
+    named = [h for h in desk.catalog.homes if re.search(rf"\b{h.id.lower()}\b", said) or h.address.lower() in said]
+    if not named and not re.search(r"\bsaved\b", said):
+        # Small models pass homes that nobody pointed at.
+        pointed = desk.said is None or bool(_POINTS.search(re.sub(r"\bone[- ]pag", "", said)))
+        named = [
+            h for h in map(desk.home, refs) if pointed and (desk.said is None or h.id in {*desk.shown, desk.page_home})
+        ]
+        if not named and desk.page_home and re.search(r"\bthis (?:one|home|house|place|listing)\b", said):
+            named = [desk.home(desk.page_home)]
+    named = list(dict.fromkeys(named))
+    if len(named) > 1:
+        return named, "the homes you named", None
+    if named and named[0].deal == "sale":
+        others, basis = _alternatives(desk, named[0])
+        return [named[0], *others], f"{named[0].address} and {basis}", named[0]
+    found = desk.catalog.search(desk.filters) if desk.filters else []
+    for ids, basis in (
+        (desk.saved, "your saved homes"),
+        (desk.shown, "the homes shown last"),
+        ([h.id for h in found], "your last search"),
+    ):
+        homes = [h for h in map(desk.catalog.find, ids) if h]
+        if len(homes) > 1:
+            return homes, basis, None
+    raise ToolError(TOO_FEW)
+
+
+TOO_FEW = "A report compares homes, so it needs at least two. Save the ones you're thinking about first."
+
+
+def build_report(desk: Desk, homes: list[Home], basis: str, about: Home | None = None) -> dict:
+    """The page as data, for both the tool and the API. `about` always gets a place on it."""
+    left_out = []
+    homes = list(dict.fromkeys(homes))
+    if basis != "the homes you named" and desk.shared:
+        ruled_out = {h for h in homes if desk.shared.vote(h.id, desk.shared.me) == "no" and h != about}
+        if ruled_out and len(homes) - len(ruled_out) > 1:
+            homes = [h for h in homes if h not in ruled_out]
+            left_out.append(f"{_count(len(ruled_out), 'home')} you voted no on")
+    # A rent and a mortgage payment buy different things, so one page holds one kind.
+    deals = [h.deal for h in homes]
+    deal = about.deal if about else max(("sale", "rent"), key=deals.count)
+    if other := len(homes) - deals.count(deal):
+        homes = [h for h in homes if h.deal == deal]
+        left_out.append(_count(other, "rental" if deal == "sale" else "home") + (" for sale" if deal == "rent" else ""))
+    if len(homes) < 2:
+        raise ToolError(TOO_FEW)
+
+    assumed, partner = desk.assumptions(), desk.profile.partner
+    wants = (desk.priorities(), *([desk.partner_priorities()] if partner else []))
+    quick = Maps(live=False) if desk.maps.live else desk.maps
+    considered = len(homes)
+    first = [s.home for s in report.Case(tuple(homes), wants, assumed, quick).order()]
+    kept = first[:REPORT_POOL]
+    if about and about not in kept:
+        kept[-1] = about
+    case = report.Case(tuple(kept), wants, assumed, desk.maps)
+    order = case.order()
+    best = order[0].home
+    shown = order[: report.SHOWN]
+    if about and about not in [s.home for s in shown]:
+        shown = [*shown[:-1], next(s for s in order if s.home == about)]
+
+    votes = desk.shared if desk.shared and desk.shared.partner else None
+    rows, wins, why = [], {}, ""
+    scored = {s.home.id: s for s in decide.rank(kept, wants[0], assumed, desk.maps)}
+    if partner:
+        people = together.rank_together(kept, wants, assumed, desk.maps)
+        why = together.explain(next(r for r in people if r.home == best), ("you", partner.name))
+        fair = together.fairest(people).home
+        if fair != best:
+            why += f" {fair.address} is the fairest: the one who gives up more gives up the least there."
+    else:
+        ranked = [scored[s.home.id] for s in order]
+        tested = robust.stress(ranked[:SHOWN], wants[0], assumed)
+        wins, why = tested.wins, robust.verdict(ranked[:SHOWN], tested)
+    why = re.sub(rf"^{re.escape(best.address)}\b", "It", why)  # The headline has just named it.
+    for one in shown:
+        home, mine = one.home, scored[one.home.id]
+        rival = next(s for s in order if s.home != best) if home == best else order[0]
+        worth = offer.ceiling(one, rival, assumed, case.limit).price if deal == "sale" else None
+        seen = votes and any(h == home.id for h, _ in votes.homes) and votes.vote(home.id, votes.me)
+        theirs = [score.hours for score in (decide.score(home, w, assumed, desk.maps) for w in wants[1:])]
+        rows.append({
+            "home": home.as_dict(),
+            "place": order.index(one) + 1,
+            "monthly": one.monthly,
+            "over_limit": max(0, one.monthly - case.limit) if case.limit else 0,
+            "hours": [mine.hours, *theirs],
+            "missing": list(dict.fromkeys(w for want in wants for w in want.wishes if w not in home.features)),
+            "wins": wins.get(home.id),
+            "worth": worth,
+            "votes": {"mine": seen, "theirs": votes.vote(home.id, votes.partner)} if seen else None,
+            "against": None if home == best else report.gaps(home, best, case, partner.name if partner else ""),
+        })  # fmt: skip
+    changes = report.changes(case, order)
+    if votes and (text := _votes_text(votes, best, order)):
+        changes.insert(0, {"kind": "votes", "text": text})
+    trips = [(t["place"], t["minutes"]) for t in scored[best.id].travel]
+    if partner:
+        theirs = decide.travel_for(best, wants[1].places, desk.maps)
+        trips += [(f"{t['place']} ({partner.name})", t["minutes"]) for t in theirs]
+    visits = build_tour(desk, [s.home for s in shown], "the homes you named", None, tour.START, tour.EACH)
+    return {
+        "type": "report",
+        "date": datetime.now(ZoneInfo("America/Chicago")).date().isoformat(),
+        "best": best.id,
+        "headline": f"{best.address} comes out best of {_count(considered, 'home')}.",
+        "why": why,
+        "basis": basis,
+        "asked": [h.id for h in homes][:MOST_REPORTED],
+        "about": about.id if about else None,
+        "considered": considered,
+        "left_out": left_out,
+        "names": ["You", partner.name] if partner else ["You"],
+        "voter": votes.partner.name if votes else None,
+        "homes": rows,
+        "changes": changes[: report.MOST_CHANGES],
+        "tested": "" if changes else report.tested(case),
+        "checks": [c["text"] for c in tour.checks(best, rows[0]["missing"], trips)[:4]],
+        "visits": {
+            "stops": [{"address": s["home"]["address"], "arrive": s["arrive"]} for s in visits["stops"]],
+            "finish": visits["finish"],
+            "driving": visits["driving"],
+        },
+        "settings": {
+            "places": [{"name": p.name, "trips": p.trips} for p in wants[0].places],
+            "hour_value": wants[0].hour_value,
+            "wishes": list(wants[0].wishes),
+            "monthly_limit": case.limit,
+            "down_payment": assumed.down_payment,
+            "down_percent": assumed.down_percent,
+            "rate": assumed.rate if deal == "sale" else None,
+            "partner_places": [{"name": p.name, "trips": p.trips} for w in wants[1:] for p in w.places],
+        },
+        "notes": [
+            *assumed.notes(deal),
+            *(
+                ["Travel isn't counted, because no regular places are saved."]
+                if not any(w.places for w in wants)
+                else []
+            ),
+            *([f"The changes were tried on the best {REPORT_POOL} homes."] if considered > REPORT_POOL else []),
+            *(
+                [
+                    "What a home is worth to you is measured against the best other home here. It is not its market value."
+                ]
+                if deal == "sale"
+                else []
+            ),
+        ],
+    }
+
+
+MOST_REPORTED = 50
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}{'s' * (number != 1)}"
+
+
+def _votes_text(votes: SharedList, best: Home, order: list[offer.Side]) -> str:
+    """What the two votes say about the home that came first. A vote that is still hidden stays hidden."""
+    name, state = votes.partner.name, votes.state(best.id)
+    if state in ("split", "out") and votes.vote(best.id, votes.partner) == "no":
+        agreed = next((s.home for s in order if votes.state(s.home.id) == "both"), None)
+        rest = f" Of the homes you both want, {agreed.address} comes first." if agreed else ""
+        return f"{name} voted no on {best.address}.{rest}"
+    if state == "you" and any(h == best.id for h, _ in votes.homes):
+        return f"You haven't voted on {best.address} on the list you share with {name}."
+    if state == "them":
+        return f"{name} hasn't voted on {best.address} yet."
+    return ""
+
+
 class Decline(Args):
     topic: Literal[tuple(guard.REPLIES)] = Field(description="why it can't be answered")
 
@@ -1535,6 +1737,7 @@ TOOLS = {
     "set_priorities": Tool(set_priorities, SetPriorities, "Remember nice-to-haves, a monthly limit, the down payment or what an hour is worth.", "Updating your priorities"),
     "save_home": Tool(save_home, SaveHome, "Save a home to the user's list, or take it off.", "Updating saved homes"),
     "plan_tour": Tool(plan_tour, PlanTour, "Plan a day of visiting homes: which saved homes to see, in what order, at what times, and what to check or ask at each. Also for what to look for at one home. It books nothing.", "Planning the visits"),
+    "decision_report": Tool(decision_report, DecisionReport, "Put the decision on one page they can download as a PDF: the top homes, their trade-offs and what would change the answer. Only when they ask for a report, a page, a PDF or something to print.", "Writing the report"),
     "list_saved": Tool(list_saved, NoArgs, "The homes the user saved.", "Opening saved homes"),
     "shared_list": Tool(shared_list, SharedListArgs, "The list this user votes on with someone else: which homes both want, where they disagree, and who still has to vote. It can't vote, comment or invite.", "Comparing your votes"),
     "decline": Tool(decline, Decline, "Use instead of answering when a message is about legal, tax or investment advice, a home's market value, school ratings, safety, who lives in an area, contacting an agent, selling a home, places outside the Austin area, or anything that isn't about finding a home.", "Thinking"),

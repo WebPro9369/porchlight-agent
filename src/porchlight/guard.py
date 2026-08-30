@@ -227,7 +227,7 @@ def check_conclusion(answer: str, blocks: list[dict]) -> list[str]:
     """Whether the answer says what its own results say."""
     problems = []
     for block in blocks:
-        if block["type"] in ("ranking", "together", "comparison"):
+        if block["type"] in ("ranking", "together", "comparison", "report"):
             ranked = {row["home"]["address"]: row["home"]["id"] for row in block["homes"]}
             named = {ranked[a] for a in ranked if a in answer}
             best = {block.get("best") or block["homes"][0]["home"]["id"], block.get("fairest")}
@@ -338,6 +338,19 @@ def asks_tour(message: str) -> bool:
     return bool(_ASKS_TOUR.search(message)) and not _BOOKING.search(message) and not _HABIT.search(message)
 
 
+_ASKS_REPORT = re.compile(
+    r"(?<!inspection )(?<!credit )(?<!crime )(?<!police )(?<!appraisal )\breport\b(?! (?:card|a |an |the |this |that |him|her|them))"
+    r"|\bone[- ]pager?\b|\b(?:as|to|into|in) a pdf\b|\bpdf\b|\bprint(?:able|[- ]?out)?\b|\bsummary (?:page|sheet)\b"
+    r"|\bon (?:one|a single) page\b",
+    re.I,
+)
+
+
+def asks_report(message: str) -> bool:
+    """Whether someone wants the decision on a page they can keep, rather than an answer in the chat."""
+    return bool(_ASKS_REPORT.search(message))
+
+
 _WHO = r"(?:my|our) (?:wife|husband|partner|girlfriend|boyfriend|spouse|fianc[eé]e?|other half)"
 _SHARED = r"\bshared (?:list|shortlist|homes?)\b"
 _TOGETHER = (
@@ -410,7 +423,7 @@ def names_an_offer(message: str) -> bool:
 _NEEDS = [
     (
         re.compile(r"\b(?:what if|(?:is|are|which|what|find|show)\b.{0,60}\bbest\b|which (?:one )?(?:should|would) (?:i|we)|worth it)", re.I),
-        {"rank_homes", "compare_homes", "monthly_cost", "rent_or_buy", "affordability", "nearby", "offer_limit", "plan_tour", "decline"},
+        {"rank_homes", "compare_homes", "monthly_cost", "rent_or_buy", "affordability", "nearby", "offer_limit", "plan_tour", "decision_report", "decline"},
         "The user asked what is best for them. Call rank_homes with their conditions, then answer from its result.",
     ),
 ]  # fmt: skip
@@ -430,6 +443,8 @@ def skipped_lookup(
     home = next(filter(None, map(catalog.find, re.findall(r"\bPL-\d+\b", message, re.I))), None)
     if asks_tour(message) and "plan_tour" not in names:
         return "plan_tour", {"homes": [h.id for h in map(catalog.find, re.findall(r"\bPL-\d+\b", message, re.I)) if h]}
+    if asks_report(message) and "decision_report" not in names:
+        return "decision_report", {}
     if asks_shared(message, partner) and not names & {"shared_list", "plan_tour", "rank_homes", "compare_homes"}:
         return "shared_list", {"home": home.id} if home else {}
     if asks_offer(message) and "offer_limit" not in names and (home or page_home):

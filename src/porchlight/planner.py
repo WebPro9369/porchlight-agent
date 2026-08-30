@@ -45,6 +45,7 @@ _SPOTS: list[tuple[str, str, str]] = [
     (r"\bworth to (?:me|us)\b|\bmost (?:I|we) should (?:pay|offer|bid)\b|\b(?:how much|what) should (?:I|we) (?:offer|bid)\b|\bseller credit\b", "Work out your limit", "offer_limit"),
     (r"\b(?:plan|organi[sz]e|map out)\b.{0,30}\b(?:tour|visits?|viewings?|showings?)\b|\bwhat (?:should|do) (?:I|we) (?:check|look for|ask)\b", "Plan the visits", "plan_tour"),
     (r"\bwhere (?:do|did) we (?:dis)?agree|\b(?:show|check|open|what's on)\b.{0,15}\bshared (?:list|shortlist)\b", "Compare your votes", "shared_list"),
+    (r"\b(?:make|write|create|give|put|print|download|get|want|need)\b.{0,40}\b(?:report|pdf|one[- ]pager|one page)\b", "Write the report", "decision_report"),
     (r"\bmonthly (?:cost|payment)|\bcost (?:me |us )?(?:a|per|each|every) month", "Work out the monthly cost", "monthly_cost"),
     (r"\bafford\b", "Work out what you can afford", "affordability"),
     (r"\b(?:mortgage|interest) rates?\b|\brates (?:today|now|are)\b|\b(?:today's|current) rates?\b|\bwhat (?:are|is) (?:the )?rates?\b", "Check mortgage rates", "mortgage_rates"),
@@ -87,7 +88,7 @@ class Plan:
 
     def before(self, tool: str) -> list[Step]:
         """Open steps that must come before this tool."""
-        if tool == "plan_tour":  # A home saved in the same message belongs in the tour.
+        if tool in ("plan_tour", "decision_report"):  # A home saved in the same message belongs in it.
             return [s for s in self.open() if s.tool in {*FIRST, "save_home"}]
         return (
             [s for s in self.open() if s.tool in FIRST]

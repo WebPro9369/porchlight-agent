@@ -580,10 +580,12 @@ def offer_limit(desk: Desk, args: OfferLimit) -> Result:
 
 
 def _was_named(desk: Desk, ref: str) -> bool:
-    """Whether a home was on screen or in the user's words, rather than picked by the model."""
-    home = desk.home(ref)
-    said = desk.said.lower()
-    return home.id in desk.shown or home.id.lower() in said or home.address.lower() in said
+    """Whether the user chose this home to compare with, rather than the model."""
+    home, said = desk.home(ref), desk.said.lower()
+    pointed = home.id in desk.shown and re.search(
+        r"\b(?:compared?|against|versus|vs|instead|rather|than|over)\b", desk.message, re.I
+    )
+    return bool(pointed) or home.id.lower() in said or home.address.lower() in said
 
 
 def _alternatives(desk: Desk, home: Home) -> tuple[list[Home], str]:

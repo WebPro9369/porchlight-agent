@@ -265,6 +265,17 @@ def test_what_an_answer_may_say(buyer, catalog):
         assert guard.check_conclusion(bad, [block]), bad
 
 
+def test_a_home_on_screen_counts_only_when_the_user_points_at_it(catalog, maps):
+    desk = Desk(catalog, maps, Profile(), [], ["PL-110", "PL-104", "PL-101"])
+    ask = {"home": "PL-110", "against": ["PL-104"]}
+    desk.said = desk.message = "What's the most I should pay for the first one?"
+    assert tools.run(desk, "offer_limit", ask).block["basis"] == "the homes shown last"
+    desk.shown = ["PL-110", "PL-104", "PL-101"]
+    desk.said = desk.message = "What is the first one worth to me compared with the second?"
+    block = tools.run(desk, "offer_limit", ask).block
+    assert block["basis"] == "the homes you named" and block["rival"]["home"]["id"] == "PL-104"
+
+
 def test_an_amount_after_a_search_is_not_taken_for_an_offer(buyer):
     def offered(message, history=()):
         model = ScriptedModel("Fine.", "Fine.", "Fine.")

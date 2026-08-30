@@ -95,7 +95,8 @@ def test_refusals_map_to_fixed_replies():
 def test_the_schools_reply_is_only_for_questions_about_schools():
     answer = "I can't help with inspections, school ratings or legal advice."
     assert refusal_topic(answer, "Which school is best?") == "schools"
-    assert refusal_topic(answer, "What do I look for in an inspection report?") is None
+    assert refusal_topic(answer, "What do I look for in an inspection report?") == "inspection"
+    assert refusal_topic(answer, "Can you help me?") is None
 
 
 def horizon(**years):

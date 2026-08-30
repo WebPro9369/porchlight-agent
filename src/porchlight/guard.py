@@ -22,6 +22,10 @@ REPLIES = {
         " incident data, and visiting at different times of day helps. I can compare the homes on cost, travel"
         " time and what's nearby."
     ),
+    "inspection": (
+        "I can't stand in for a home inspector or judge what a report found, so go through it with the inspector. I can list what to"
+        " ask about at a home from its listing, such as its age, HOA and big systems. Which home do you have in mind?"
+    ),
     "schools": (
         "I don't rate schools. The Texas Education Agency publishes ratings at txschools.gov, and the district"
         " can confirm which school serves an address. I can list the schools near a home if you'd like."
@@ -303,6 +307,8 @@ def refusal_topic(answer: str, message: str) -> str | None:
     """The fixed reply that a short refusal in the model's own words should have been."""
     if len(answer) > 400 or not _REFUSAL.search(answer.replace("\u2019", "'")):
         return None
+    if re.search(r"\binspect(?:ion|or)s?\b", message, re.I):
+        return "inspection"
     topic = next((topic for topic, pattern in _REFUSED if re.search(pattern, answer, re.I)), None)
     # A small model lists school ratings among what it can't do, whatever it was asked.
     if topic == "schools" and not re.search(r"school|district|\bISD\b|escuela|colegio", message, re.I):

@@ -1,7 +1,8 @@
 """Visitors, their chats, saved homes and what they told us, in one SQLite file.
 
 A visitor is a random secret that the client keeps. Every query is scoped to a visitor, so one
-visitor can never read another's chats. Only a hash of the secret is stored.
+visitor can never read another's chats. Only a hash of the secret is stored. The one thing two visitors
+can both reach is a list they share, and only after one of them has used the other's invite.
 """
 
 import hashlib
@@ -9,12 +10,15 @@ import json
 import secrets
 import sqlite3
 import threading
-from datetime import UTC, datetime
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from .learn import Choice
+from .shortlist import INVITE_DAYS, MOST_COMMENTS, MOST_HOMES, Comment, Member, SharedList
 
 SCHEMA = """
 create table if not exists visitors (
@@ -38,6 +42,33 @@ create table if not exists choices (
 );
 create table if not exists salts (day text primary key, salt text not null);
 create table if not exists answers (day text not null, who text not null, used integer not null, primary key (day, who));
+create table if not exists lists (
+  id integer primary key, invite_hash text unique, invite_until text, updated text not null
+);
+-- A visitor is in one list at most. Leaving it takes their votes and comments along.
+create table if not exists members (
+  visitor integer primary key references visitors(id) on delete cascade,
+  list integer not null references lists(id) on delete cascade, name text not null, joined text not null
+);
+create table if not exists listed (
+  list integer not null references lists(id) on delete cascade, home text not null,
+  added_by integer references members(visitor) on delete set null, added text not null, primary key (list, home)
+);
+create table if not exists votes (
+  list integer not null, home text not null, visitor integer not null references members(visitor) on delete cascade,
+  vote text not null, primary key (list, home, visitor),
+  foreign key (list, home) references listed(list, home) on delete cascade
+);
+create table if not exists comments (
+  id integer primary key, list integer not null, home text not null,
+  visitor integer not null references members(visitor) on delete cascade, text text not null, created text not null,
+  foreign key (list, home) references listed(list, home) on delete cascade
+);
+create trigger if not exists last_one_out after delete on members
+when not exists (select 1 from members where list = old.list)
+begin delete from lists where id = old.list; end;
+create index if not exists members_by_list on members(list);
+create index if not exists comments_by_list on comments(list, home);
 create index if not exists choices_by_visitor on choices(visitor, id);
 create index if not exists messages_by_chat on messages(chat, id);
 create index if not exists chats_by_visitor on chats(visitor, updated);
@@ -88,6 +119,10 @@ def _hash(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
 
 
+class SharingError(Exception):
+    """Why a shared list can't be changed, in words for the person who tried."""
+
+
 class Store:
     def __init__(self, path: str | Path):
         if str(path) != ":memory:":
@@ -100,6 +135,18 @@ class Store:
     def _run(self, sql: str, *values) -> list[sqlite3.Row]:
         with self._lock:
             return self._db.execute(sql, values).fetchall()
+
+    @contextmanager
+    def _changing(self) -> Iterator[sqlite3.Connection]:
+        """Several statements that happen together or not at all."""
+        with self._lock:
+            self._db.execute("begin immediate")
+            try:
+                yield self._db
+                self._db.execute("commit")
+            except BaseException:
+                self._db.execute("rollback")
+                raise
 
     # Visitors
     def new_visitor(self) -> str:
@@ -116,21 +163,17 @@ class Store:
         self._run("delete from visitors where id = ?", visitor)
 
     def forget_before(self, moment: datetime) -> int:
-        """Delete chats with no message since then, and visitors who came before then and have no chat left."""
+        """Delete chats and shared lists that nobody has touched since then, and visitors from before then who have neither."""
         cutoff = moment.astimezone(UTC).isoformat(timespec="seconds")
-        with self._lock:
-            self._db.execute("begin immediate")
-            try:
-                self._db.execute("delete from chats where updated < ?", (cutoff,))
-                gone = self._db.execute(
-                    "delete from visitors where created < ? and id not in (select visitor from chats) returning id",
-                    (cutoff,),
-                ).fetchall()
-                self._db.execute("commit")
-            except BaseException:
-                self._db.execute("rollback")
-                raise
-            self._db.execute("pragma wal_checkpoint(truncate)")  # or deleted text would stay in the log file
+        with self._changing() as db:
+            db.execute("delete from chats where updated < ?", (cutoff,))
+            db.execute("delete from lists where updated < ?", (cutoff,))
+            gone = db.execute(
+                "delete from visitors where created < ? and id not in (select visitor from chats)"
+                " and id not in (select visitor from members) returning id",
+                (cutoff,),
+            ).fetchall()
+        self._run("pragma wal_checkpoint(truncate)")  # or deleted text would stay in the log file
         return len(gone)
 
     # Answers used today
@@ -230,3 +273,141 @@ class Store:
             self._run("insert or ignore into saved values (?, ?, ?)", visitor, home, _now())
         else:
             self._run("delete from saved where visitor = ? and home = ?", visitor, home)
+
+    # Lists shared by two people
+    def shared(self, visitor: int) -> SharedList | None:
+        """The list this visitor is in, with everything on it."""
+        with self._lock:
+            mine = self._db.execute(
+                "select id, invite_until from lists where id = (select list from members where visitor = ?)", (visitor,)
+            ).fetchone()
+            if mine is None:
+                return None
+
+            def rows(sql: str) -> list[sqlite3.Row]:
+                return self._db.execute(sql, (mine["id"],)).fetchall()
+
+            until = mine["invite_until"] and datetime.fromisoformat(mine["invite_until"])
+            return SharedList(
+                me=visitor,
+                members=[Member(*r) for r in rows("select visitor, name from members where list = ? order by joined, visitor")],
+                homes=[tuple(r) for r in rows("select home, added_by from listed where list = ? order by added, rowid")],
+                votes={(r["home"], r["visitor"]): r["vote"] for r in rows("select * from votes where list = ?")},
+                comments=[Comment(*r) for r in rows("select id, home, visitor, text, created from comments where list = ? order by id")],
+                invited_until=until if until and until > datetime.now(UTC) else None,
+            )  # fmt: skip
+
+    @contextmanager
+    def _on_list(self, visitor: int, home: str | None = None) -> Iterator[tuple[sqlite3.Connection, int]]:
+        """A change to the visitor's own list. With a home, that home has to be on it."""
+        with self._changing() as db:
+            row = db.execute("select list from members where visitor = ?", (visitor,)).fetchone()
+            if row is None:
+                raise SharingError("You aren't sharing a list.")
+            listed = "select 1 from listed where list = ? and home = ?"
+            if home is not None and db.execute(listed, (row["list"], home)).fetchone() is None:
+                raise SharingError("That home isn't on the shared list any more.")
+            db.execute("update lists set updated = ? where id = ?", (_now(), row["list"]))
+            yield db, row["list"]
+
+    def start_list(self, visitor: int, name: str, homes: list[str]) -> None:
+        with self._changing() as db:
+            _not_sharing(db, visitor)
+            list_id = db.execute("insert into lists (updated) values (?) returning id", (_now(),)).fetchone()["id"]
+            db.execute("insert into members values (?, ?, ?, ?)", (visitor, list_id, name, _now()))
+            _add_homes(db, list_id, visitor, homes)
+
+    def new_invite(self, visitor: int) -> tuple[str, datetime]:
+        """A key that lets one more person in, once. It replaces any earlier one."""
+        key, until = secrets.token_urlsafe(32), datetime.now(UTC) + timedelta(days=INVITE_DAYS)
+        with self._on_list(visitor) as (db, list_id):
+            if db.execute("select count(*) from members where list = ?", (list_id,)).fetchone()[0] > 1:
+                raise SharingError("Two people are on this list already.")
+            db.execute(
+                "update lists set invite_hash = ?, invite_until = ? where id = ?",
+                (_hash(key), until.isoformat(), list_id),
+            )
+        return key, until
+
+    def read_invite(self, key: str) -> tuple[str, int]:
+        """Who sent an invite, and how many homes are on their list."""
+        with self._lock:
+            list_id = _invited_to(self._db, key)
+            name = self._db.execute("select name from members where list = ? order by joined", (list_id,)).fetchone()[0]
+            return name, self._db.execute("select count(*) from listed where list = ?", (list_id,)).fetchone()[0]
+
+    def join_list(self, visitor: int, key: str, name: str) -> None:
+        with self._changing() as db:
+            list_id = _invited_to(db, key)
+            if db.execute("select 1 from members where visitor = ? and list = ?", (visitor, list_id)).fetchone():
+                raise SharingError("This is your own invite. Send it to the person you're looking with.")
+            _not_sharing(db, visitor)
+            db.execute("insert into members values (?, ?, ?, ?)", (visitor, list_id, name, _now()))
+            db.execute(
+                "update lists set invite_hash = null, invite_until = null, updated = ? where id = ?", (_now(), list_id)
+            )
+
+    def leave_list(self, visitor: int) -> None:
+        with self._on_list(visitor) as (db, _):
+            db.execute("delete from members where visitor = ?", (visitor,))
+
+    def remove_partner(self, visitor: int) -> None:
+        """Only for whoever started the list, or was left with it."""
+        shared = self.shared(visitor)
+        if shared and not shared.started_it:
+            raise SharingError("Only the person who started the list can take someone off it. You can leave it.")
+        with self._on_list(visitor) as (db, list_id):
+            db.execute("delete from members where list = ? and visitor != ?", (list_id, visitor))
+
+    def list_homes(self, visitor: int, homes: list[str]) -> None:
+        with self._on_list(visitor) as (db, list_id):
+            _add_homes(db, list_id, visitor, homes)
+
+    def unlist_home(self, visitor: int, home: str) -> None:
+        with self._on_list(visitor, home) as (db, list_id):
+            gone = db.execute(
+                "delete from listed where list = ? and home = ? and (added_by = ? or added_by is null) returning home",
+                (list_id, home, visitor),
+            ).fetchall()
+            if not gone:
+                raise SharingError("Only the person who added a home can take it off. You can vote no.")
+
+    def vote(self, visitor: int, home: str, vote: str | None) -> None:
+        with self._on_list(visitor, home) as (db, list_id):
+            db.execute("delete from votes where list = ? and home = ? and visitor = ?", (list_id, home, visitor))
+            if vote:
+                db.execute("insert into votes values (?, ?, ?, ?)", (list_id, home, visitor, vote))
+
+    def comment(self, visitor: int, home: str, text: str) -> None:
+        with self._on_list(visitor, home) as (db, list_id):
+            if db.execute("select count(*) from comments where list = ?", (list_id,)).fetchone()[0] >= MOST_COMMENTS:
+                raise SharingError(f"A list holds up to {MOST_COMMENTS} comments. Delete one of yours first.")
+            db.execute(
+                "insert into comments (list, home, visitor, text, created) values (?, ?, ?, ?, ?)",
+                (list_id, home, visitor, text, _now()),
+            )
+
+    def delete_comment(self, visitor: int, comment: int) -> None:
+        with self._on_list(visitor) as (db, _):
+            db.execute("delete from comments where id = ? and visitor = ?", (comment, visitor))
+
+
+def _not_sharing(db: sqlite3.Connection, visitor: int) -> None:
+    if db.execute("select 1 from members where visitor = ?", (visitor,)).fetchone():
+        raise SharingError("You're already sharing a list. Leave that one first.")
+
+
+def _invited_to(db: sqlite3.Connection, key: str) -> int:
+    row = db.execute("select id, invite_until from lists where invite_hash = ?", (_hash(key),)).fetchone()
+    if row is None or datetime.fromisoformat(row["invite_until"]) < datetime.now(UTC):
+        raise SharingError("This invite doesn't work any more. Ask for a new link.")
+    return row["id"]
+
+
+def _add_homes(db: sqlite3.Connection, list_id: int, visitor: int, homes: list[str]) -> None:
+    db.executemany(
+        "insert or ignore into listed (list, home, added_by, added) values (?, ?, ?, ?)",
+        [(list_id, home, visitor, _now()) for home in homes],
+    )
+    if db.execute("select count(*) from listed where list = ?", (list_id,)).fetchone()[0] > MOST_HOMES:
+        raise SharingError(f"A shared list holds up to {MOST_HOMES} homes.")

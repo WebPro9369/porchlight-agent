@@ -8,7 +8,7 @@ import json
 from collections.abc import Generator, Iterator
 from dataclasses import dataclass, field
 
-from . import guard, learn, tools
+from . import guard, learn, tools, tour
 from .model import Call, Model, Reply
 from .planner import FIRST, Plan, is_compound, make_plan, spot
 from .tools import Desk, Result
@@ -141,7 +141,10 @@ class Agent:
                 continue
 
             names = {t["name"] for t in turn.tools}
-            if not names and not guard.asks_tour(message):
+            # Asked to change a tour, a small model may repeat the old one and say it changed.
+            touring = any(tools.TOUR_CLOSE in m["content"] for m in history[-1:])
+            change = tour.read_change(message) if touring and not names else {}
+            if not names and not change and not guard.asks_tour(message):
                 topic = guard.refusal_topic(reply.text)
                 if topic is None and guard.strayed(message, reply.text, bool(history)):
                     topic = "off_topic"
@@ -152,7 +155,9 @@ class Agent:
                 reminded = True
                 messages += [reply.as_message(), {"role": "user", "content": _still_open(plan)}]
                 continue
-            if not looked and (skipped := guard.skipped_lookup(message, turn.tools, desk.catalog, desk.page_home)):
+            if not looked and (
+                skipped := ("plan_tour", change | {"homes": desk.shown}) if change else _skipped(desk, turn)
+            ):
                 looked = True
                 call = Call(*skipped)
                 result, _ = yield from self._run(turn, desk, call, used)
@@ -244,6 +249,10 @@ class Agent:
             + guard.check_homes(text, desk.catalog)
             + guard.check_conclusion(text, blocks)
         )
+
+
+def _skipped(desk: Desk, turn: Turn) -> tuple[str, dict] | None:
+    return guard.skipped_lookup(desk.message, turn.tools, desk.catalog, desk.page_home)
 
 
 def _still_open(plan: Plan) -> str:

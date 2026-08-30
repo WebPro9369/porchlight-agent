@@ -161,6 +161,28 @@ def _question(wish: str) -> str:
     return _WISHES.get(wish) or f"Is there a {wish}?"
 
 
+_HOUR = r"\d{1,2}(?::\d\d)?(?:\s*[ap]\.?m\b\.?)?"
+_CHANGES = {
+    "start": re.compile(
+        r"\b(?:start|leav|set|begin|com)\w*\b[^.?!]*?\bfrom (?:the )?([A-Za-z][^,.?!]*?)(?= at \d| by \d| and |[,.?!]|$)",
+        re.I,
+    ),
+    "time": re.compile(rf"\b(?:at|start(?:ing)?|leave|begin)(?: at)? ({_HOUR})(?!\s*(?:h|m)\w)", re.I),
+    "finish_by": re.compile(rf"\b(?:by|before|until) ({_HOUR})", re.I),
+    "hours": re.compile(r"\b(\d+(?:\.\d+)?|one|two|three|four|five|six) hours?\b", re.I),
+    "minutes_each": re.compile(r"\b(\d+) ?min\w*\b", re.I),
+}
+_NUMBERS = {word: n for n, word in enumerate(("one", "two", "three", "four", "five", "six"), 1)}
+
+
+def read_change(message: str) -> dict:
+    """What a short message such as "start from the Capitol at 9" changes about the tour just planned."""
+    found = {name: m[1].strip() for name, pattern in _CHANGES.items() if (m := pattern.search(message))}
+    if "hours" in found:
+        found["hours"] = _NUMBERS.get(found["hours"].lower(), found["hours"])
+    return found
+
+
 def clock(minute: int) -> str:
     hour, rest = divmod(minute % (24 * 60), 60)
     return f"{(hour - 1) % 12 + 1}:{rest:02d} {'am' if hour < 12 else 'pm'}"

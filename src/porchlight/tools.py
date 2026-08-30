@@ -1353,6 +1353,9 @@ def _against(home: Home, best: Home, monthly: dict[str, int]) -> str:
     return f"{' and '.join(parts)} than {best.address}."
 
 
+TOUR_CLOSE = "Nothing is booked, so agree the times with whoever lists each home."
+
+
 def tour_answer(block: dict) -> str:
     stops = block["stops"]
     first = stops[0]
@@ -1374,9 +1377,7 @@ def tour_answer(block: dict) -> str:
     if block["late"]:
         lines.append(f"Even one home runs {tour.length(block['late'])} over the time you have.")
     if len(stops) > 1:
-        lines.append(
-            "The card lists what to check at each one. Nothing is booked, so agree the times with whoever lists each home."
-        )
+        lines.append(f"The card lists what to check at each one. {TOUR_CLOSE}")
     return " ".join(lines)
 
 

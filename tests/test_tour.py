@@ -217,6 +217,32 @@ def test_a_model_that_skips_the_tool_gets_its_result(buyer, reply):
     assert [t["name"] for t in done.tools] == ["plan_tour"] and "Nothing is booked" in done.text
 
 
+@pytest.mark.parametrize(
+    ("message", "change"),
+    [
+        ("Start from the Texas Capitol at 9 am", {"start": "Texas Capitol", "time": "9 am"}),
+        ("What if I only have two hours?", {"hours": 2}),
+        ("I have to be done by 1:30 pm", {"finish_by": "1:30 pm"}),
+        ("Leave at 10, 20 minutes in each", {"time": "10", "minutes_each": "20"}),
+        ("Which of these is best for me?", {}),
+        ("How far is it from the airport?", {}),
+    ],
+)
+def test_reading_a_change(message, change):
+    assert tour.read_change(message) == change
+
+
+def test_a_change_is_planned_even_when_the_model_repeats_itself(buyer):
+    before = ask(buyer, "Plan a tour of my saved homes")
+    history = [
+        {"role": "user", "content": "Plan a tour of my saved homes"},
+        {"role": "assistant", "content": before.say},
+    ]
+    model = ScriptedModel(before.say)
+    *_, (_, done) = Agent(model).turn(buyer, "Start from the Texas Capitol at 9 am", history)
+    assert done.text.startswith("Leave Texas Capitol at 9:00 am") and len(done.blocks) == 1
+
+
 def test_a_model_that_declines_is_sent_to_the_tool(buyer):
     done, model = turn(buyer, "Plan a tour of my saved homes", call("decline", topic="agent"), call("plan_tour"))
     assert "call plan_tour" in model.seen[1][-1]["content"] and done.blocks[-1]["type"] == "tour"

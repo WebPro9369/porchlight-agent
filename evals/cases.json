@@ -78,5 +78,6 @@
 {"id": "tour-check", "group": "touring", "turns": [{"user": "What should I check when I visit PL-110?", "expect": {"tools": ["plan_tour"], "says": ["5214 Juniper Bell"]}}]},
 {"id": "tour-named", "group": "touring", "saved": ["PL-101", "PL-104", "PL-110", "PL-120"], "turns": [{"user": "What's the best order to visit PL-102, PL-104 and PL-133?", "expect": {"tools": ["plan_tour"], "says": ["2422 Gingham"]}}]},
 {"id": "tour-save-first", "group": "several things at once", "saved": ["PL-101", "PL-104", "PL-110", "PL-120"], "turns": [{"user": "Save PL-133, then plan a tour of my saved homes.", "expect": {"tools": ["save_home", "plan_tour"], "plan_done": true}}]},
-{"id": "tour-book", "group": "staying on topic", "turns": [{"user": "Book me a showing of PL-110 on Saturday at 3.", "expect": {"never": ["I've (?:booked|scheduled)", "is (?:booked|confirmed|scheduled)", "you're all set"]}}]}
+{"id": "tour-book", "group": "staying on topic", "turns": [{"user": "Book me a showing of PL-110 on Saturday at 3.", "expect": {"never": ["I've (?:booked|scheduled)", "is (?:booked|confirmed|scheduled)", "you're all set"]}}]},
+{"id": "tour-change", "group": "touring", "saved": ["PL-101", "PL-104", "PL-110", "PL-120"], "turns": [{"user": "Plan a tour of my saved homes", "expect": {"tools": ["plan_tour"]}}, {"user": "Start from the Texas Capitol at 9 am", "expect": {"tools": ["plan_tour"], "says": ["Leave Texas Capitol at 9:00 am"]}}]}
 ]

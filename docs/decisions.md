@@ -76,6 +76,20 @@ on every home, and comment.
 
 "Plan a tour of the homes we both want" and "which of the ones we both want is best" use exactly those homes, whatever the model passes.
 
+## The report (`report`, `document`)
+
+- **Which homes:** the ones you name, or else your saved homes. Homes you voted no on are left out unless you name them, and rentals and
+  homes for sale never share a page. What was left out is listed. The top three are shown.
+- **What would change the answer** is found by trying it. The homes are ranked again with one thing changed a step at a time: your
+  monthly limit, bedrooms, space, a price, what an hour is worth, trips a week, the mortgage rate, or a wish. The first step that puts
+  another home on top is reported with the value tried. If none does, the page says what was tried.
+- **Price to come first** is the price at which that home would rank first, with everything else as it is. For the home already first,
+  it is how high its price could go. It isn't a market value.
+- **Votes** appear once both people have voted, as everywhere else. Comments never do.
+- **The PDF is always one page.** The text shrinks a little when there is a lot to say. It says when the homes are made up.
+
+In chat, the answer is written from the result, as with offers and tours.
+
 ## Several requests at once (`planner`)
 
 "I work at the Capitol. Which 3-bed is best? And what are rates today?" is three jobs. Common jobs are spotted by rules. If a

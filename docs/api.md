@@ -46,6 +46,7 @@ A block is plain data with a `type`. Clients decide how it looks and should igno
 | `horizon` | Renting against buying, year by year, for three rates of price growth |
 | `offer` | The most a home for sale is worth to someone, its range, the best other option, and what money from the seller would do |
 | `tour` | Homes to visit in order, with times, drives and checks for each, and the homes left out with reasons. Times are minutes after midnight |
+| `report` | The decision on one page: up to three homes, what would change the answer, what to check and when to visit. `worth` is the price at which a home comes first, and `asked` holds the ids to send for the same report again |
 | `shortlist` | A list two people vote on: both votes, who still has to vote, and what sets a disputed home apart. Comments are only counted |
 | `learning` | What someone's choices show, with ranges |
 | `comparison` | Two to four homes, with the best marked |
@@ -90,6 +91,10 @@ the same for `{"home", "against", "price", "credit", "rate"}`, where only `home`
 keep comparing with the same home. `POST /v1/tour` plans visits for
 `{"homes", "start", "begin", "each", "minutes"}`, where only `homes` is required. `GET /v1/homes`,
 `/v1/homes/{id}`, `/v1/saved`, `/v1/profile` and `/v1/options` don't use the model either.
+
+`POST /v1/report` compares `{"homes", "about"}`, or the saved homes when `homes` is empty. `about` is one of them that must be on the
+page. `POST /v1/report.pdf` takes the same and returns one Letter page. Both use the visitor's priorities and votes as they are at that
+moment.
 
 ## What to tell visitors
 

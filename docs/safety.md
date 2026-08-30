@@ -37,4 +37,5 @@ which every card lists. They aren't loan offers.
   the list in chat.
 - Nothing leaves the machine by default. Live maps send addresses to outside servers, so they are off until you turn them on.
   A hosted model sees your messages and priorities. The default model runs locally.
-- The API has no rate limits or accounts. Put it behind something that does before exposing it to the internet.
+- A report shows the other person's votes once both have voted, so anyone who is handed the PDF sees them too.
+- There are no accounts, and limits on use are off until you set them. See [deploy.md](deploy.md) before exposing the API to the internet.

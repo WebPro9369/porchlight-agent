@@ -39,6 +39,7 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 | Your limit on a home | "What's the most I should pay for the first one?" "What would a $10,000 seller credit save me?" |
 | A day of visits | "Plan a tour of my saved homes from the Capitol at 9. I have 3 hours" "What should I check at PL-110?" |
 | A shared list | "Where do Sam and I disagree?" "Plan a tour of the homes we both want" |
+| A decision report | "Put my saved homes on one page I can print" "What would change the answer?" |
 | Your taste | "I'd rather have PL-110 than PL-102" |
 | Several things | "Save the first one, find similar homes and tell me today's rates" |
 | Costs | "What would this cost me each month on a 15-year loan?" |
@@ -58,6 +59,8 @@ Behind those answers:
   the listing and what matters to you. It books nothing. [How](docs/decisions.md)
 - **It helps two people decide.** They share a list, vote and comment. Votes stay hidden until both have voted, and each disagreement
   comes with the facts that set that home apart. [How](docs/decisions.md)
+- **It puts the decision on one page.** The top three homes, what each would cost you, and the smallest changes that would put another
+  home first, as data or a PDF. [How](docs/decisions.md)
 - **It finishes what you asked.** A message with several requests becomes steps, and an answer that skips one goes back.
 - **It takes your listings.** Import a CSV or JSON file with standard RESO field names. [How](docs/listings.md)
 - **It runs on the model you choose:** Ollama, any OpenAI-compatible server, or Claude. [How](docs/models.md)
@@ -103,7 +106,7 @@ and shows how to put a copy online.
 .venv/bin/porchlight eval  # conversations with the real model
 ```
 
-With `qwen3:8b` on a laptop, 89 of the 90 conversations used during development pass. A set held back until the end scored 26 of 29,
+With `qwen3:8b` on a laptop, 95 of the 96 conversations used during development pass. A set held back until the end scored 26 of 29,
 and its failures have been worked on since. [Every failure is listed](docs/evals.md), along with problems the checks missed.
 
 ## Data
@@ -120,4 +123,5 @@ and its failures have been worked on since. [Every failure is listed](docs/evals
 ## License
 
 The code is [MIT](LICENSE). `src/porchlight/data/places.json` comes from OpenStreetMap and stays under the
-[ODbL](https://opendatacommons.org/licenses/odbl/). Nothing here is financial, legal or tax advice.
+[ODbL](https://opendatacommons.org/licenses/odbl/). The font in the PDFs, Public Sans, is under the
+[Open Font License](src/porchlight/data/fonts/OFL.txt). Nothing here is financial, legal or tax advice.

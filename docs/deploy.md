@@ -16,7 +16,7 @@ server from starting.
 | `PORCHLIGHT_ADDRESS_ANSWERS` | 30 | Answers a day for one internet address, since anyone can ask for a new key |
 | `PORCHLIGHT_ADDRESS_REQUESTS` | 240 | Requests a minute of any kind for one address |
 | `PORCHLIGHT_ADDRESS_HEADER` | `Fly-Client-IP` | The header in which the proxy puts the visitor's address |
-| `PORCHLIGHT_KEEP_DAYS` | 7 | Deletes a chat this long after its last message, and a visitor once they have no chats left |
+| `PORCHLIGHT_KEEP_DAYS` | 7 | Deletes a chat this long after its last message, a shared list this long after its last change, and a visitor once they have neither |
 
 Days start at midnight UTC. When an allowance is used up, sending a message returns `429` with a sentence to show and a `Retry-After`
 header. Browsing, saved homes and the dials keep working.

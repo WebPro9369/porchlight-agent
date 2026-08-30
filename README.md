@@ -38,6 +38,7 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 | Rent or buy | "Would I be better off renting? I might stay five years" |
 | Your limit on a home | "What's the most I should pay for the first one?" "What would a $10,000 seller credit save me?" |
 | A day of visits | "Plan a tour of my saved homes from the Capitol at 9. I have 3 hours" "What should I check at PL-110?" |
+| A shared list | "Where do Sam and I disagree?" "Plan a tour of the homes we both want" |
 | Your taste | "I'd rather have PL-110 than PL-102" |
 | Several things | "Save the first one, find similar homes and tell me today's rates" |
 | Costs | "What would this cost me each month on a 15-year loan?" |
@@ -55,6 +56,8 @@ Behind those answers:
   the better choice. [How](docs/decisions.md)
 - **It plans your visits.** It picks the homes worth the time, orders them for the least driving and lists what to check at each, from
   the listing and what matters to you. It books nothing. [How](docs/decisions.md)
+- **It helps two people decide.** They share a list, vote and comment. Votes stay hidden until both have voted, and each disagreement
+  comes with the facts that set that home apart. [How](docs/decisions.md)
 - **It finishes what you asked.** A message with several requests becomes steps, and an answer that skips one goes back.
 - **It takes your listings.** Import a CSV or JSON file with standard RESO field names. [How](docs/listings.md)
 - **It runs on the model you choose:** Ollama, any OpenAI-compatible server, or Claude. [How](docs/models.md)

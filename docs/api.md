@@ -46,11 +46,33 @@ A block is plain data with a `type`. Clients decide how it looks and should igno
 | `horizon` | Renting against buying, year by year, for three rates of price growth |
 | `offer` | The most a home for sale is worth to someone, its range, the best other option, and what money from the seller would do |
 | `tour` | Homes to visit in order, with times, drives and checks for each, and the homes left out with reasons. Times are minutes after midnight |
+| `shortlist` | A list two people vote on: both votes, who still has to vote, and what sets a disputed home apart. Comments are only counted |
 | `learning` | What someone's choices show, with ranges |
 | `comparison` | Two to four homes, with the best marked |
 | `cost`, `affordability`, `rates` | Money figures, with the assumptions behind them |
 | `travel`, `nearby`, `area` | Drive times, places and area figures |
 | `profile`, `saved` | What a message changed |
+
+## A list for two
+
+A visitor can share one list with one other visitor.
+
+| Request | Does |
+|---|---|
+| `GET /v1/shared` | The list as this visitor sees it, or `{"list": null}` |
+| `POST /v1/shared` | Starts one, with `{"name", "homes"}` |
+| `POST /v1/shared/invite` | Returns `{"invite", "until"}`. It lets one person in, once, within 7 days, and replaces the last invite |
+| `POST /v1/shared/preview` | Who sent an invite, before joining. Takes `{"invite"}` |
+| `POST /v1/shared/join` | Joins, with `{"invite", "name"}` |
+| `PUT`, `DELETE /v1/shared/homes/{id}` | Adds a home, or takes off one that this visitor added |
+| `PUT /v1/shared/homes/{id}/vote` | `{"vote": "yes"}`, `"maybe"`, `"no"` or `null` |
+| `POST /v1/shared/homes/{id}/comments` | Adds `{"text"}`, up to 500 characters |
+| `DELETE /v1/shared/comments/{id}` | Deletes one's own comment |
+| `DELETE /v1/shared/me` | Leaves. The last person out deletes the list |
+| `DELETE /v1/shared/partner` | Takes the other person off. Only for whoever started the list |
+
+Every change except leaving and inviting returns the list. `theirs` is `null` until the visitor has voted, even when `they_voted` is true. A change that
+isn't possible returns `409` with a sentence to show. Put the invite after a `#` in a link, so that it never reaches a server's logs.
 
 ## Learning from choices
 

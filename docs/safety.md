@@ -29,7 +29,12 @@ which every card lists. They aren't loan offers.
 ## Privacy
 
 - A visitor is a random key held by the client. Only its hash is stored, and every query is scoped to it.
-- `DELETE /v1/visitors/me` removes a visitor's chats, saved homes, priorities and choices.
+- `DELETE /v1/visitors/me` removes a visitor's chats, saved homes, priorities and choices, and their votes and comments on a shared list.
+- Two visitors can share one list of homes, by an invite that works once and expires after a week. Only its hash is stored. The other person
+  sees a name, votes and comments, and never the chats, priorities, budget or places. What the other person has already been shown can't
+  be taken back: an answer in their chat keeps the votes it reported.
+- Comments on a shared list are never sent to a language model. Votes and the other person's first name can be, when someone asks about
+  the list in chat.
 - Nothing leaves the machine by default. Live maps send addresses to outside servers, so they are off until you turn them on.
   A hosted model sees your messages and priorities. The default model runs locally.
 - The API has no rate limits or accounts. Put it behind something that does before exposing it to the internet.

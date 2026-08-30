@@ -60,6 +60,22 @@ result and the model isn't asked to put it in words.
 As with offers, an answer about the tour alone is written from the result. A small model asked to change a tour sometimes repeats the
 old one, so a message that changes the start, time or length always runs the planner again.
 
+## A list for two (`shortlist`)
+
+`together` works from what one person says about both. A shared list lets each of them speak for themselves: both vote yes, maybe or no
+on every home, and comment.
+
+- **Votes stay hidden until both have voted,** so the second person isn't swayed by the first. Until then the page, the chat and the
+  explanations say only that a vote exists.
+- **A disagreement is a yes against a no.** It is shown next to a home that the person who said no does want, with the differences in
+  monthly cost, space, bedrooms and features. Those are facts from the listings, not a guess at anyone's reasons.
+- **A no and a maybe** means a home is probably out. Two votes without a no keep it open.
+- **Costs are your own.** Each person's figures use their own places and down payment, so the two can see different numbers for one home.
+- **The model never sees comments.** They were written by someone else, who could hide instructions in them, and they are nobody else's
+  business. It can't vote, comment or invite either: a wrong vote would be seen by the other person.
+
+"Plan a tour of the homes we both want" and "which of the ones we both want is best" use exactly those homes, whatever the model passes.
+
 ## Several requests at once (`planner`)
 
 "I work at the Capitol. Which 3-bed is best? And what are rates today?" is three jobs. Common jobs are spotted by rules. If a

@@ -5,6 +5,7 @@ has passed the checks, never as raw model output.
 """
 
 import json
+import re
 from collections.abc import Generator, Iterator
 from dataclasses import dataclass, field
 
@@ -97,6 +98,12 @@ class Agent:
         plan = plan or Plan()
         if plan.steps:
             yield "plan", plan.as_list()
+
+        # Nobody but the user can vote or write to their partner. Asked to, a small model does something else and says it did.
+        if not plan.steps and _only_people_can(desk, message):
+            result, _ = yield from self._run(turn, desk, Call("shared_list", {}), set())
+            turn.text = result.say
+            return
 
         asked = f"<situation>\n{situation}\n</situation>\n\n{message}"
         if plan.steps:
@@ -257,6 +264,14 @@ class Agent:
 
 def _skipped(desk: Desk, turn: Turn) -> tuple[str, dict] | None:
     return guard.skipped_lookup(desk.message, turn.tools, desk.catalog, desk.page_home, desk.partner_on_list)
+
+
+def _only_people_can(desk: Desk, message: str) -> bool:
+    if desk.shared is None or re.search(r"\b(?:and|then|also)\b", message, re.I):
+        return False
+    partner = desk.partner_on_list
+    guessing = not desk.profile.partner and guard.guesses_for(message, partner)
+    return guessing or guard.wants_to_change_list(message, partner)
 
 
 def _still_open(plan: Plan) -> str:

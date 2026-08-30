@@ -133,6 +133,44 @@ def test_a_ranking_of_the_homes_both_want_has_no_others(desk):
     assert {h["home"]["id"] for h in block["homes"]} == {"PL-101", "PL-110"}
 
 
+def test_asking_what_both_want_leaves_the_rest_out(desk):
+    desk.shared = shared({"PL-101": ("yes", "yes"), "PL-104": ("yes", "no"), "PL-110": ("yes", "yes")})
+    desk.message = "Which homes do we both like?"
+    text = tools.run(desk, "shared_list", {}).say
+    assert text.startswith("You both want") and "disagree" not in text
+    assert desk.shown == ["PL-101", "PL-110"]  # So "which of those is best?" means these.
+    desk.message = "Compare the homes we both want"
+    assert tools.run(desk, "shared_list", {}).block["type"] == "comparison"
+    desk.message = "Which of the homes we both like is best?"
+    assert tools.run(desk, "shared_list", {}).block["type"] == "ranking"
+
+
+def test_the_first_one_means_the_first_home_named(desk):
+    desk.shared = shared({"PL-101": (None, "yes"), "PL-104": ("yes", "no")})
+    desk.message = "Where do we disagree?"
+    tools.run(desk, "shared_list", {})
+    desk.message = "Why did Sam say no to the first one?"
+    assert (
+        f"You voted yes on {desk.catalog.find('PL-104').address} and Sam voted no"
+        in tools.run(desk, "shared_list", {}).say
+    )
+
+
+@pytest.mark.parametrize(
+    "text", ["Change my vote on PL-101 to yes", "Tell Sam I like PL-101", "Let Sam know it's great"]
+)
+def test_requests_only_a_person_can_do_never_reach_the_model(desk, text):
+    desk.shared = shared({"PL-101": (None, "no")})
+    turn = [v for k, v in Agent(ScriptedModel()).turn(desk, text, []) if k == "done"][0]
+    assert turn.text.startswith("I can't vote")
+
+
+def test_a_partners_taste_is_not_guessed(desk):
+    desk.shared = shared({"PL-101": ("yes", "no")})
+    turn = [v for k, v in Agent(ScriptedModel()).turn(desk, "Which would Sam like best?", []) if k == "done"][0]
+    assert turn.text.startswith("I only know how Sam voted")
+
+
 # What counts as a question about the list
 @pytest.mark.parametrize(
     "text",
@@ -175,6 +213,8 @@ def test_the_agent_does_not_pretend_to_vote(desk):
     turn = [v for k, v in Agent(model).turn(desk, "Vote yes on PL-101 for me", []) if k == "done"][0]
     assert turn.text.startswith("I can't vote")
     assert guard.check_answer("I've voted yes for you.", "", {"shared_list"})
+    assert guard.check_answer("Your vote on 4085 Lanternfly Ave has been updated.", "4085", {"save_home"})
+    assert not guard.check_answer("Your vote was yes.", "", {"shared_list"})
 
 
 def test_the_tool_is_only_offered_when_it_could_matter(desk):

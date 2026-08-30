@@ -14,8 +14,8 @@ MOST_HOMES = 30
 MOST_COMMENTS = 300
 INVITE_DAYS = 7
 
-# In the order a list is best read: what needs a decision first, what is settled last.
-STATES = ("you", "split", "both", "maybe", "them", "out")
+# In the order a list is best read: what needs talking about first, what is settled last.
+STATES = ("split", "you", "both", "maybe", "them", "out")
 
 
 @dataclass
@@ -168,6 +168,16 @@ def answer(block: dict, explain: bool = True) -> str:
     if by_state["them"]:
         lines.append(f"{name} still has {_homes(len(by_state['them']))} to vote on.")
     return " ".join(lines)
+
+
+def agreed(block: dict) -> str:
+    """Only what the two of them both want."""
+    both = [r for r in block["homes"] if r["state"] == "both"]
+    maybe = [r for r in block["homes"] if r["state"] == "maybe"]
+    if both:
+        return f"You both want {_names(both)}." + (f" Neither of you has ruled out {_names(maybe)}." if maybe else "")
+    text = "There's no home you've both voted yes on so far."
+    return f"{text} Neither of you has ruled out {_names(maybe)}." if maybe else text
 
 
 def about_home(block: dict, row: dict) -> str:

@@ -360,7 +360,8 @@ class CompareHomes(Args):
 
 
 def compare_homes(desk: Desk, args: CompareHomes) -> Result:
-    homes = list({h.id: h for h in map(desk.home, args.homes)}.values())
+    agreed = _agreed(desk)
+    homes = agreed[0][:4] if agreed else list({h.id: h for h in map(desk.home, args.homes)}.values())
     if not 2 <= len(homes) <= 4:
         raise ToolError("Comparing needs two to four different homes.")
     want = desk.priorities()
@@ -1221,26 +1222,61 @@ NO_LIST = (
 def shared_list(desk: Desk, args: SharedListArgs) -> Result:
     if desk.shared is None:
         return Result(NO_LIST, say=NO_LIST)
+    message = desk.message
+    together = guard.names_agreed_homes(message)
+    both = desk.shared.in_state("both")
+    # Small models open the list when the question is about the homes on it.
+    if together and len(both) > 1 and re.search(r"\bcompare\b", message, re.I):
+        return compare_homes(desk, CompareHomes(homes=both[:4]))
+    if together and both and re.search(r"\bbest\b", message, re.I):
+        return rank_homes(desk, RankHomes(homes=both))
+
     block = build_shortlist(desk)
-    desk.shown = [r["home"]["id"] for r in block["homes"] if r["state"] != "out"][:SHOWN] or desk.shown
-    text = shortlist.answer(block)
-    if args.home and block["partner"]:
-        try:
-            home = desk.home(args.home)
-        except ToolError:
-            home = None
-        # Small models pick a home even when the question is about the whole list.
-        named = home and (home.id.lower() in desk.message.lower() or home.address.lower() in desk.message.lower())
-        if home and (
-            named or desk.said is None or re.search(r"\b(?:this|it|that|first|second|third)\b", desk.message, re.I)
-        ):
-            row = next((r for r in block["homes"] if r["home"]["id"] == home.id), None)
-            text = shortlist.about_home(block, row) if row else f"{home.address} isn't on your shared list."
-    if guard.wants_to_change_list(desk.message):
-        text = f"I can't vote, comment or change the shared list for you. You can do that on its page. {text}"
-    elif re.search(r"\bcomment", desk.message, re.I):
+    home = _home_on_list(desk, args.home) if block["partner"] else None
+    row = home and next((r for r in block["homes"] if r["home"]["id"] == home.id), None)
+    if home:
+        text = shortlist.about_home(block, row) if row else f"{home.address} isn't on your shared list."
+        desk.shown = [home.id]
+    elif together and block["partner"]:
+        text = shortlist.agreed(block)
+        desk.shown = both or desk.shared.in_state("maybe") or desk.shown
+    else:
+        text = shortlist.answer(block)
+        desk.shown = [r["home"]["id"] for r in block["homes"] if r["state"] != "out"][:SHOWN] or desk.shown
+
+    if guard.wants_to_change_list(message, desk.partner_on_list):
+        text = "I can't vote, comment or change the shared list for you. You can do that on its page." + (
+            f" {text}" if home else ""
+        )
+    elif guard.guesses_for(message, desk.partner_on_list):
+        text = f"I only know how {desk.partner_on_list} voted, not what {desk.partner_on_list} would choose. {text}"
+    elif re.search(r"\b(?:comment\w*|sa(?:y|id))\b", message, re.I):
         text = f"Comments stay between the two of you, so I can't read them. They're on the shared list. {text}"
     return Result(text, block, say=text)
+
+
+def _home_on_list(desk: Desk, given: str | None) -> Home | None:
+    """The one home a question is about. Small models name one even when the question is about them all, or leave it out."""
+    message = desk.message.lower()
+    pointed = re.search(
+        r"\b(?:first|second|third|fourth|fifth|sixth)(?= (?:one|home|house|place)\b)|\b(?:this|that) (?:one|home|house|place)\b|\bit\b",
+        message,
+    )
+    wanted = [m for m in re.findall(r"\bpl-\d+\b", message)] or [
+        h.address for h in desk.catalog.homes if h.address.lower() in message
+    ]
+    if not wanted and pointed:
+        # "It" is the open page, or the only home talked about last.
+        alone = desk.page_home or (desk.shown[0] if len(desk.shown) == 1 else None)
+        wanted = (
+            [pointed[0]] if pointed[0] in ("first", "second", "third", "fourth", "fifth", "sixth") else [alone or given]
+        )
+    if desk.said is None and not message:
+        wanted = [given]
+    try:
+        return desk.home(wanted[0]) if wanted and wanted[0] else None
+    except ToolError:
+        return None
 
 
 def build_shortlist(desk: Desk) -> dict:

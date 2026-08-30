@@ -100,7 +100,8 @@ _CLAIMS = [
     (re.compile(r"\bI(?:'ve| have)?\s+(?:now )?(?:added|noted|remembered|updated|removed)\b", re.I),
      {"save_home", "add_place", "remove_place", "set_priorities", "prefer_home"}),
     # No tool can do these: only the two people can.
-    (re.compile(r"\bI(?:'ve| have)?\s+(?:now |just )?(?:voted|shared|invited|commented|sent)\b|\b(?:your|the) (?:vote|comment|invite)\w* (?:has been|was|is now) \w+", re.I),
+    (re.compile(r"\bI(?:'ve| have)?\s+(?:now |just )?(?:voted|shared|invited|commented|sent|told)\b"
+                r"|\b(?:your|the) (?:vote|comment|invite)s?\b[^.]{0,60}\b(?:has been|have been|was|is now) (?:now )?(?:updated|changed|cast|added|sent|recorded|saved|deleted|removed|set)\b", re.I),
      set()),
 ]  # fmt: skip
 
@@ -346,16 +347,31 @@ _TOGETHER = (
 _AGREE = r"\b(?:do|did|where|what|which)\b.{0,30}\bwe (?:still )?(?:dis)?agree\b"
 _CHANGE_LIST = re.compile(
     r"^(?:\W*(?:please|can you|could you|now)\b)*\W*(?:cast |put |mark )?(?:my |a |an )?(?:vote|comment)\b(?!s)"
-    r"|\b(?:vote|voting) (?:yes|no|maybe)\b"
+    r"|\b(?:vote|voting) (?:yes|no|maybe)\b|\b(?:change|switch|set|cancel|undo|withdraw|delete|take back) my (?:votes?|comments?)\b"
     r"|\b(?:add|put|remove|take|delete)\b.{0,40}\bshared (?:list|shortlist)\b"
     r"|\bshare\b.{0,40}\b(?:list|shortlist|homes?|saved)\b.{0,30}\bwith\b|\binvite (?:my|our)\b",
     re.I,
 )
 
 
-def wants_to_change_list(message: str) -> bool:
+def wants_to_change_list(message: str, partner: str = "") -> bool:
     """Whether someone asks for something on the shared list that only a person may do."""
-    return bool(_CHANGE_LIST.search(message))
+    who = rf"(?:{_WHO}|{re.escape(partner)})" if partner else _WHO
+    telling = rf"\b(?:tell|ask|remind|message|text) {who}\b|\blet {who} know\b"
+    return bool(_CHANGE_LIST.search(message) or (partner and re.search(telling, message, re.I)))
+
+
+def guesses_for(message: str, partner: str) -> bool:
+    """Whether someone asks what the person they share a list with would choose. Only their votes are known."""
+    return bool(partner) and bool(
+        re.search(
+            rf"\bwould (?:{_WHO}|{re.escape(partner)}) (?:\w+ )?(?:like|want|prefer|choose|pick|love)", message, re.I
+        )
+    )
+
+
+def names_agreed_homes(message: str) -> bool:
+    return bool(re.search(_TOGETHER, message, re.I))
 
 
 def names_shared_homes(message: str) -> bool:
@@ -369,7 +385,7 @@ def asks_shared(message: str, partner: str = "") -> bool:
     votes = rf"\b(?:did|does|has|is) {who} (?:\w+ )?(?:vot|think|thought|sa(?:y|id)|like|want|rule|comment|against)\w*|\b{who}(?:'s)? (?:vote|comment)"
     return (
         names_shared_homes(message)
-        or wants_to_change_list(message)
+        or wants_to_change_list(message, partner)
         or bool(re.search(f"{_AGREE}|{votes}", message, re.I))
     )
 

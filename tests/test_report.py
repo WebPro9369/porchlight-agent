@@ -158,7 +158,8 @@ def test_one_home_is_not_a_comparison(buyer):
     with pytest.raises(tools.ToolError, match="at least two"):
         make(buyer, ["PL-101"])
     buyer.saved, buyer.said = [], "Make me a report"
-    assert tools.run(buyer, "decision_report", {}).failed
+    result = tools.run(buyer, "decision_report", {})
+    assert result.block is None and result.say.startswith("A report compares homes")
 
 
 def test_a_report_about_one_home_always_shows_it(buyer):
@@ -167,6 +168,7 @@ def test_a_report_about_one_home_always_shows_it(buyer):
     block = tools.run(buyer, "decision_report", {"homes": ["PL-133"]}).block
     assert last.id in [h["home"]["id"] for h in block["homes"]] and block["about"] == last.id
     assert block["homes"][-1]["place"] == 5
+    assert f"{last.address} comes fifth." in block["why"]
     assert words(document.one_page(block))[1].count(last.address) >= 2
 
 
@@ -174,6 +176,37 @@ def test_homes_the_model_made_up_are_ignored(buyer):
     buyer.said = buyer.message = "Can I get a one-page report?"
     block = tools.run(buyer, "decision_report", {"homes": ["PL-150", "PL-151"]}).block
     assert block["basis"] == "your saved homes" and set(block["asked"]) == set(SAVED)
+
+
+@pytest.mark.parametrize(
+    "text, wanted",
+    [
+        ("Make a report on the first two", ["PL-110", "PL-101"]),
+        ("A report without the first one", ["PL-101", "PL-120"]),
+        ("Make a report on these", ["PL-110", "PL-101", "PL-120"]),
+        ("Report on PL-104 and PL-133", ["PL-104", "PL-133"]),
+        ("Report on my saved homes except PL-104", ["PL-101", "PL-110", "PL-120", "PL-133"]),
+    ],
+)
+def test_the_words_decide_which_homes(buyer, text, wanted):
+    buyer.shown = ["PL-110", "PL-101", "PL-120"]
+    if "without" in text:
+        buyer.saved = []
+    buyer.said = buyer.message = text
+    assert set(tools.run(buyer, "decision_report", {"homes": ["PL-150"]}).block["asked"]) == set(wanted)
+
+
+def test_conditions_search_again(buyer):
+    buyer.said = buyer.message = "Report on 3 bed homes under $550k"
+    block = tools.run(buyer, "decision_report", {"beds_min": 3, "price_max": 550000}).block
+    assert block["considered"] > 3
+    assert all(h["home"]["beds"] >= 3 and h["home"]["price"] <= 550000 for h in block["homes"])
+
+
+def test_asking_what_would_change_it_gets_more_than_one_answer(buyer):
+    buyer.said = buyer.message = "What would change the answer?"
+    result = tools.run(buyer, "decision_report", {})
+    assert guard.asks_report(buyer.message) and all(c["text"] in result.say for c in result.block["changes"][:3])
 
 
 # Two people

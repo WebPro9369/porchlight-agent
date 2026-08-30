@@ -346,9 +346,19 @@ _ASKS_REPORT = re.compile(
 )
 
 
+_ASKS_CHANGES = re.compile(
+    r"\bwhat (?:would|could|might|will|can|does it take to) (?:have to )?change (?:the|your|that|this|my) (?:\w+ )?(?:answer|result|mind|ranking|pick|order|decision|choice)\b",
+    re.I,
+)
+
+
+def asks_what_changes(message: str) -> bool:
+    return bool(_ASKS_CHANGES.search(message))
+
+
 def asks_report(message: str) -> bool:
-    """Whether someone wants the decision on a page they can keep, rather than an answer in the chat."""
-    return bool(_ASKS_REPORT.search(message))
+    """Whether someone wants the decision on a page they can keep, or what would change it, which only that page works out."""
+    return bool(_ASKS_REPORT.search(message)) or asks_what_changes(message)
 
 
 _WHO = r"(?:my|our) (?:wife|husband|partner|girlfriend|boyfriend|spouse|fianc[eé]e?|other half)"

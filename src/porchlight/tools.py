@@ -1495,7 +1495,7 @@ def _tour_text(block: dict) -> str:
     return "\n".join(lines)
 
 
-class DecisionReport(Args):
+class DecisionReport(FilterArgs):
     homes: Words = Field(
         default_factory=list, description="ids to put in the report, only if they said which; leave out for saved homes"
     )
@@ -1505,36 +1505,64 @@ REPORT_POOL = 12  # homes that are ranked again for every change that is tried
 
 
 def decision_report(desk: Desk, args: DecisionReport) -> Result:
-    homes, basis, about = _to_report(desk, args.homes)
-    block = build_report(desk, homes, basis, about)
+    try:
+        homes, basis, about = _to_report(desk, args)
+        block = build_report(desk, homes, basis, about)
+    except ToolError as error:
+        if str(error) != TOO_FEW:
+            raise
+        return Result(TOO_FEW, say=TOO_FEW)
     desk.shown = [row["home"]["id"] for row in block["homes"]]
-    text = report.answer(block)
+    text = report.answer(block, 3 if guard.asks_what_changes(desk.message) else 1)
     if re.search(r"\b(?:e-?mail|send|text)\b", desk.message, re.I):
         text = f"I can't send it for you. {text}"
     sale = block["homes"][0]["home"]["deal"] == "sale"
     return Result(text, block, [_rate_source()] if sale else [], say=text)
 
 
-def _to_report(desk: Desk, refs: list[str]) -> tuple[list[Home], str, Home | None]:
+_CONDITION = re.compile(
+    r"\b(?:under|below|over|less than|up to|at most|max)\b.{0,6}\d|\b\d[- ]?(?:\+ ?)?(?:beds?|bedrooms?|br)\b", re.I
+)
+_EXCEPT = re.compile(r"\b(?:leave out|leaving out|without|except|exclude|excluding|remove|drop|skip|not)\b(.*)", re.I)
+_ORDER = ("first", "second", "third", "fourth", "fifth", "sixth")
+
+
+def _mentioned(desk: Desk, text: str) -> list[Home]:
+    """The homes these words name: ids, addresses, or places in what was shown last."""
+    text, shown = text.lower(), [h for h in map(desk.catalog.find, desk.shown) if h]
+    found = [h for h in desk.catalog.homes if re.search(rf"\b{h.id.lower()}\b", text) or h.address.lower() in text]
+    if several := re.search(rf"\b(?:first|top|best) ({'|'.join(_COUNTS)}|[2-6])\b", text):
+        word = several[1]
+        return [*found, *shown[: int(_COUNTS.get(word) or word)]]
+    found += [shown[i] for i, word in enumerate(_ORDER) if i < len(shown) and re.search(rf"\b{word}\b", text)]
+    if shown and re.search(r"\blast (?:one|home|house)\b", text):
+        found.append(shown[-1])
+    if re.search(r"\b(?:these|those|them|both|all of)\b", text):
+        found += shown
+    if desk.page_home and re.search(r"\bthis (?:one|home|house|place|listing)\b", text):
+        found.append(desk.home(desk.page_home))
+    return list(dict.fromkeys(found))
+
+
+def _to_report(desk: Desk, args: DecisionReport) -> tuple[list[Home], str, Home | None]:
     """The homes to compare, where that list came from, and the one home it is about, if it is about one."""
     if agreed := _agreed(desk):
         return *agreed, None
-    said = desk.message.lower()
-    named = [h for h in desk.catalog.homes if re.search(rf"\b{h.id.lower()}\b", said) or h.address.lower() in said]
-    if not named and not re.search(r"\bsaved\b", said):
-        # Small models pass homes that nobody pointed at.
-        pointed = desk.said is None or bool(_POINTS.search(re.sub(r"\bone[- ]pag", "", said)))
-        named = [
-            h for h in map(desk.home, refs) if pointed and (desk.said is None or h.id in {*desk.shown, desk.page_home})
-        ]
-        if not named and desk.page_home and re.search(r"\bthis (?:one|home|house|place|listing)\b", said):
-            named = [desk.home(desk.page_home)]
-    named = list(dict.fromkeys(named))
+    if desk.said is None:  # No words to go by, so the arguments are all there is.
+        named, out = [desk.home(ref) for ref in args.homes], []
+    else:
+        parts = _EXCEPT.split(desk.message, maxsplit=1)
+        named, out = _mentioned(desk, parts[0]), _mentioned(desk, parts[1]) if len(parts) > 1 else []
+        if re.search(r"\bsaved\b", parts[0], re.I):
+            named = []
     if len(named) > 1:
-        return named, "the homes you named", None
+        return [h for h in named if h not in out], "the homes you named", None
     if named and named[0].deal == "sale":
         others, basis = _alternatives(desk, named[0])
-        return [named[0], *others], f"{named[0].address} and {basis}", named[0]
+        return [named[0], *(h for h in others if h not in out)], f"{named[0].address} and {basis}", named[0]
+    if _CONDITION.search(desk.message):
+        filters, _ = _filters(desk, args)
+        return desk.catalog.search(filters), filters.describe(), None
     found = desk.catalog.search(desk.filters) if desk.filters else []
     for ids, basis in (
         (desk.saved, "your saved homes"),
@@ -1543,7 +1571,7 @@ def _to_report(desk: Desk, refs: list[str]) -> tuple[list[Home], str, Home | Non
     ):
         homes = [h for h in map(desk.catalog.find, ids) if h]
         if len(homes) > 1:
-            return homes, basis, None
+            return [h for h in homes if h not in out], basis, None
     raise ToolError(TOO_FEW)
 
 
@@ -1597,6 +1625,9 @@ def build_report(desk: Desk, homes: list[Home], basis: str, about: Home | None =
         tested = robust.stress(ranked[:SHOWN], wants[0], assumed)
         wins, why = tested.wins, robust.verdict(ranked[:SHOWN], tested)
     why = re.sub(rf"^{re.escape(best.address)}\b", "It", why)  # The headline has just named it.
+    if about and about != best:
+        spot = next(i for i, s in enumerate(order) if s.home == about)
+        why += f" {about.address} comes {_ORDER[spot] if spot < len(_ORDER) else f'number {spot + 1}'}."
     for one in shown:
         home, mine = one.home, scored[one.home.id]
         rival = next(s for s in order if s.home != best) if home == best else order[0]

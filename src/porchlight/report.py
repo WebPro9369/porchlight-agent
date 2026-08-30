@@ -195,9 +195,10 @@ def tested(case: Case) -> str:
     return f"Nothing tried puts another home first. That includes {listed}."
 
 
-def answer(block: dict) -> str:
+def answer(block: dict, most: int = 1) -> str:
     """The report in a few sentences, for the chat."""
-    lines = [block["headline"], block["why"], *(c["text"] for c in block["changes"][:1])]
+    lines = [block["headline"], block["why"], *(c["text"] for c in block["changes"][:most])]
+    lines.append(block["tested"])
     lines.append("You can download the full page as a PDF.")
     return " ".join(line for line in lines if line)
 

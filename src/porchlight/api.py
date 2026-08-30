@@ -332,7 +332,9 @@ def create_app(settings: Settings | None = None, model: Model | None = None, sto
         if about and about not in homes:
             raise HTTPException(422, "The home in `about` must be one of the homes.")
         try:
-            return tools.build_report(desk, homes, basis, about)
+            made = tools.build_report(desk, homes, basis, about)
+            # A client asks for the PDF by id, so all the saved homes are still called that.
+            return made | ({"basis": "your saved homes"} if {h.id for h in homes} == set(desk.saved) else {})
         except tools.ToolError as error:
             raise HTTPException(422, str(error)) from error
 

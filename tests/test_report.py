@@ -333,6 +333,9 @@ def test_the_api_draws_it(tmp_path):
     reply = client.post("/v1/report.pdf", json={"homes": block["asked"], "about": "PL-101"}, headers=me)
     assert reply.headers["content-type"] == "application/pdf" and "attachment" in reply.headers["content-disposition"]
     assert words(reply.content)[0] == 1 and "made-up samples" in words(reply.content)[1]
+    assert "your saved homes" in " ".join(words(reply.content)[1].split())
+    named = client.post("/v1/report", json={"homes": SAVED[:2]}, headers=me).json()
+    assert named["basis"] == "the homes you named"
     assert client.post("/v1/report", json={"homes": ["PL-9999", "PL-101"]}, headers=me).status_code == 404
     assert client.post("/v1/report", json={"homes": SAVED[:2], "about": "PL-133"}, headers=me).status_code == 422
     assert client.post("/v1/report.pdf", json={}).status_code == 401

@@ -196,6 +196,10 @@ _OFFER_ADVICE = re.compile(
 _MARKET_CLAIM = re.compile(
     r"\b(?:market value|fair(?:ly)? pric\w+|fair value|over-?priced|under-?priced|bargain|(?:good|great) deal)\b", re.I
 )
+_BOOKED = re.compile(
+    r"\b(?:I(?:'ve| have)?|have been|has been|are|is) (?:now |all )?(?:booked|scheduled|arranged|confirmed|reserved)\b",
+    re.I,
+)
 _SUPERLATIVES = [
     (r"\b(?:most|longest) (?:\w+ )?(?:travel|commute|driv)", "hours", max, "the most travel"),
     (r"\b(?:least|shortest|lowest) (?:\w+ )?(?:travel|commute|driv)", "hours", min, "the least travel"),
@@ -238,6 +242,9 @@ def check_conclusion(answer: str, blocks: list[dict]) -> list[str]:
                 )
             if block["limit"] and not block["asked"] and not any(_close(n, block["limit"]) for n in numbers(answer)):
                 problems.append(f"Say the limit: ${block['limit']:,}.")
+        elif block["type"] == "tour":
+            if _BOOKED.search(re.sub(r"\b(?:nothing|not|never|none|no)\b[^.;]*|n't\b[^.;]*", "", answer)):
+                problems.append("Nothing was booked. Say the user must agree the times themselves.")
         elif block["type"] == "horizon":
             turns = {year for year in block["break_even"].values() if year}
             if not turns and _BUY_WINS.search(answer) and not _RENT_WINS.search(answer):
@@ -301,6 +308,29 @@ _ASKS_OFFER = re.compile(
     r"|\b(?:knocks?|takes?|cuts?|drops?) \$?[\d,]+k? off\b",
     re.I,
 )
+_DAY = r"(?:to(?:day|morrow)|weekend|(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:one|a|the|an) (?:day|morning|afternoon))"
+_VISIT = r"(?:visit(?:s|ing)?|tour(?:s|ing)?|viewings?|showings?)"
+_ASKS_TOUR = re.compile(
+    rf"\b(?:plan|map out|organi[sz]e|put together|work out|line up|make|give|suggest|best|what)\b.{{0,30}}\b{_VISIT}\b"
+    rf"|\b(?:tour|visit|viewing) (?:day|plan|route|itinerary|schedule|order)\b|\b(?:order|route)\b.{{0,30}}\b(?:{_VISIT}|see)\b"
+    rf"|\b(?:{_VISIT}|see|view)\b.{{0,40}}\b{_DAY}\b"
+    r"|\bwhat (?:should|do|would|must|can) (?:I|we) (?:need to |have to )?(?:check|inspect|ask|look (?:for|at|out for))\b"
+    r"(?=.{0,40}(?:\bPL-|\b(?:when|visit\w*|there|at|during|person|tour\w*|viewing|first|second|third|one|home|house|place)\b))"
+    r"|\bwhat to (?:check|look for|ask|inspect)\b",
+    re.I,
+)
+_HABIT = re.compile(r"\b(?:every|each week|(?:once|twice|times) (?:a|per))\b", re.I)
+_BOOKING = re.compile(
+    r"\b(?:book|reserve|arrange|set up|schedule)\b.{0,30}\b(?:tours?|visits?|viewings?|showings?|appointments?)\b", re.I
+)
+
+
+def asks_tour(message: str) -> bool:
+    """Whether someone wants a plan for visiting homes, or what to check there. Booking is something else."""
+    message = message.replace("\u2019", "'")
+    return bool(_ASKS_TOUR.search(message)) and not _BOOKING.search(message) and not _HABIT.search(message)
+
+
 _MARKET = re.compile(r"\b(?:market value|apprais\w*|comps?|comparable sales|worth on the market)\b", re.I)
 
 
@@ -321,7 +351,7 @@ def names_an_offer(message: str) -> bool:
 _NEEDS = [
     (
         re.compile(r"\b(?:what if|(?:is|are|which|what|find|show)\b.{0,60}\bbest\b|which (?:one )?(?:should|would) (?:i|we)|worth it)", re.I),
-        {"rank_homes", "compare_homes", "monthly_cost", "rent_or_buy", "affordability", "nearby", "offer_limit", "decline"},
+        {"rank_homes", "compare_homes", "monthly_cost", "rent_or_buy", "affordability", "nearby", "offer_limit", "plan_tour", "decline"},
         "The user asked what is best for them. Call rank_homes with their conditions, then answer from its result.",
     ),
 ]  # fmt: skip
@@ -339,6 +369,8 @@ def skipped_lookup(
     if _ASKS_SAVED.search(message) and not names & {"list_saved", "rank_homes", "compare_homes"}:
         return "list_saved", {}
     home = next(filter(None, map(catalog.find, re.findall(r"\bPL-\d+\b", message, re.I))), None)
+    if asks_tour(message) and "plan_tour" not in names:
+        return "plan_tour", {"homes": [h.id for h in map(catalog.find, re.findall(r"\bPL-\d+\b", message, re.I)) if h]}
     if asks_offer(message) and "offer_limit" not in names and (home or page_home):
         return "offer_limit", {"home": home.id if home else page_home}
     if _ASKS_RENT_OR_BUY.search(message) and "rent_or_buy" not in names and home and home.deal == "sale":

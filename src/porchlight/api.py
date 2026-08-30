@@ -17,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import decide, learn, tools
+from . import decide, learn, tools, tour
 from .agent import Agent, Turn
 from .catalog import FEATURES, KINDS, SORTS, Catalog, Filters
 from .config import Settings
@@ -86,6 +86,17 @@ class OfferRequest(BaseModel):
     price: int | None = Field(None, ge=1)
     credit: int | None = Field(None, ge=1)
     rate: float | None = Field(None, ge=0, le=20)
+
+
+class TourRequest(BaseModel):
+    """A day of visits, without the model. Nothing is saved."""
+
+    model_config = ConfigDict(extra="forbid")
+    homes: list[str] = Field(min_length=1, max_length=20)
+    start: str | None = Field(None, max_length=120)
+    begin: int = Field(tour.START, ge=0, le=22 * 60, description="minutes after midnight")
+    each: int = Field(tour.EACH, ge=10, le=180, description="minutes in each home")
+    minutes: int | None = Field(None, ge=10, le=16 * 60, description="time available")
 
 
 def create_app(settings: Settings | None = None, model: Model | None = None, store: Store | None = None) -> FastAPI:
@@ -257,6 +268,17 @@ def create_app(settings: Settings | None = None, model: Model | None = None, sto
         home, others = a_home(request.home), [a_home(h).id for h in request.against]
         try:
             return tools.build_offer(desk_for(who), home, others, request.price, request.credit, request.rate)
+        except tools.ToolError as error:
+            raise HTTPException(422, str(error)) from error
+
+    @app.post("/v1/tour")
+    def plan_tour(request: TourRequest, who: Visitor) -> dict:
+        homes, desk = list(dict.fromkeys(map(a_home, request.homes))), desk_for(who)
+        try:
+            start = desk.spot(request.start) if request.start else None
+            return tools.build_tour(
+                desk, homes, "the homes you named", start, request.begin, request.each, request.minutes
+            )
         except tools.ToolError as error:
             raise HTTPException(422, str(error)) from error
 

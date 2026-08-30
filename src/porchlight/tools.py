@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
 
-from . import decide, guard, horizon, money, offer, robust, together
+from . import decide, guard, horizon, money, offer, robust, together, tour
 from .catalog import FEATURES, KINDS, SORTS, Catalog, Filters, Home, load_json
 from .geo import MAP_SOURCE, NEARBY_KINDS, Maps, Spot, crow_miles, estimate
 from .learn import HOUR, SPACE, Choice, Learned, describe, learn
@@ -1200,6 +1200,191 @@ def list_saved(desk: Desk, args: NoArgs) -> Result:
     return Result("Saved homes:\n" + "\n".join(h.line() for h in homes), _homes_block("Saved homes", homes))
 
 
+class PlanTour(Args):
+    homes: Words = Field(
+        default_factory=list,
+        description="ids of the homes to visit, only if the user said which; leave out for their saved homes",
+    )
+    start: str | None = Field(None, description="where they set off from, if they said")
+    time: str | None = Field(None, description="when they start, such as 9:30 am, if they said")
+    finish_by: str | None = Field(None, description="when they must be done, such as 1 pm, if they said")
+    hours: Number = Field(None, description="how many hours they have, if they said")
+    minutes_each: Whole = Field(None, description="minutes to spend in each home, if they said")
+
+
+_COUNTS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "half": 0.5}
+_POINTS = re.compile(
+    r"\b(?:these|those|them|both|all|first|second|third|fourth|fifth|last|top|two|three|four|five|this|it|that|[2-6])\b",
+    re.I,
+)
+
+
+def _to_visit(desk: Desk, refs: list[str]) -> tuple[list[Home], str]:
+    """The homes to choose from, and where that list came from."""
+    said = (desk.said or "").lower()
+    if not re.search(r"\bsaved\b", desk.message, re.I):
+        pointed = desk.said is None or bool(_POINTS.search(desk.message)) or not guard.asks_tour(desk.message)
+        picked = [
+            h for h in map(desk.home, refs)
+            if h.id.lower() in said or h.address.lower() in said or (pointed and h.id in {*desk.shown, desk.page_home}) or desk.said is None
+        ]  # fmt: skip
+        if picked:
+            return list(dict.fromkeys(picked)), "the homes you named"
+    for ids, basis in ((desk.saved, "your saved homes"), (desk.shown, "the homes shown last")):
+        if homes := [h for h in map(desk.catalog.find, ids) if h]:
+            return homes, basis
+    if desk.page_home:
+        return [desk.home(desk.page_home)], "the home you have open"
+    raise ToolError("There are no homes to visit yet. Ask which homes, or suggest saving some first.")
+
+
+def plan_tour(desk: Desk, args: PlanTour) -> Result:
+    said = (desk.said or "").lower()
+    begin, until = (tour.read_time(t) if t else None for t in (args.time, args.finish_by))
+    hours, each, start = args.hours, args.minutes_each, args.start
+    if desk.said is not None:  # Small models fill in times and starting points that nobody mentioned.
+        figures = {*guard.numbers(said), *(n for word, n in _COUNTS.items() if re.search(rf"\b{word}\b", said))}
+
+        def was_said(minute: int | None) -> bool:
+            if minute is None:
+                return False
+            words = {13 * 60: "afternoon", 12 * 60: "noon|midday", 9 * 60: "morning"}.get(minute)
+            return bool({minute // 60, (minute // 60 - 1) % 12 + 1} & figures or (words and re.search(words, said)))
+
+        begin, until = (minute if was_said(minute) else None for minute in (begin, until))
+        hours = hours if hours in figures and "hour" in said else None
+        each = each if each in figures and "min" in said else None
+        words = [w for w in re.findall(r"\w{3,}", (start or "").lower()) if w not in ("the", "from", "home", "austin")]
+        start = start if any(w in said for w in words) else None
+    homes, basis = _to_visit(desk, args.homes)
+    begin = tour.START if begin is None else begin
+    minutes = until - begin if until and until > begin else round(hours * 60) if hours else None
+    block = build_tour(desk, homes, basis, desk.spot(start) if start else None, begin, each or tour.EACH, minutes)
+    desk.shown = [s["home"]["id"] for s in block["stops"]]
+    return Result(_tour_text(block), block, [MAP_SOURCE], say=tour_answer(block))
+
+
+def build_tour(
+    desk: Desk, homes: list[Home], basis: str, start: Spot | None, begin: int, each: int, minutes: int | None = None
+) -> dict:
+    """The figures behind both the tool and the API."""
+    if not 10 <= each <= 180:
+        raise ToolError("Plan between 10 minutes and 3 hours in each home.")
+    assumed, limit = desk.assumptions(), desk.profile.monthly_limit
+    quick = Maps(live=False) if desk.maps.live else desk.maps
+    mine = {s.home.id: s for s in decide.rank(homes, desk.priorities(), assumed, quick)}
+    partner = desk.profile.partner
+    if partner:
+        rows = together.rank_together(homes, (desk.priorities(), desk.partner_priorities()), assumed, quick)
+        rows.sort(key=lambda r: bool(limit) and r.monthly > limit)
+        ranked, monthly = [r.home for r in rows], {r.home.id: r.monthly for r in rows}
+        missing = {r.home.id: list(dict.fromkeys([*r.missing[0], *r.missing[1]])) for r in rows}
+    else:
+        ranked, monthly = [s.home for s in mine.values()], {i: s.monthly for i, s in mine.items()}
+        missing = {i: s.missing for i, s in mine.items()}
+
+    left_out = []
+    affordable = [h for h in ranked if not limit or monthly[h.id] <= limit]
+    if basis != "the homes you named" and affordable:
+        left_out = [{"home": h.as_dict(), "why": f"${monthly[h.id]:,} a month is over your limit of ${limit:,}"}
+                    for h in ranked if h not in affordable]  # fmt: skip
+        ranked = affordable
+    stops, dropped = tour.fit(ranked, start, begin, each, minutes, desk.maps)
+    for home in dropped:
+        better = None if partner else mine[home.id].beaten_by
+        why = (
+            f"{desk.home(better).address} is at least as good on every count"
+            if better
+            else "it ranks below the others for you"
+        )
+        reason = "no time for it" if minutes else f"{tour.MOST_STOPS} stops is the most for one day"
+        left_out.append({"home": home.as_dict(), "why": f"{reason}, and {why}"})
+
+    visited = [s.home for s in stops]
+    best = next(h for h in ranked if h in visited)
+    driving = sum(s.drive.minutes for s in stops if s.drive)
+    listed = [h for h in homes if h in visited]
+    rows = []
+    for stop in stops:
+        home = stop.home
+        trips = [(f"{t['place']}", t["minutes"]) for t in decide.travel_for(home, desk.priorities().places, desk.maps)]
+        if partner:
+            theirs = decide.travel_for(home, desk.partner_priorities().places, desk.maps)
+            trips += [(f"{t['place']} ({partner.name})", t["minutes"]) for t in theirs]
+        rows.append({
+            "home": home.as_dict(), "arrive": stop.arrive, "leave": stop.leave, "monthly": monthly[home.id],
+            "drive": stop.drive and {"minutes": stop.drive.minutes, "miles": stop.drive.miles,
+                                     "path": [list(p) for p in stop.drive.path], "estimated": stop.drive.estimated},
+            "favorite": home is best and len(stops) > 1,
+            "against": None if home is best else _against(home, best, monthly),
+            "checks": tour.checks(home, missing[home.id], trips),
+        })  # fmt: skip
+    return {
+        "type": "tour",
+        "stops": rows,
+        "start": start and {"name": start.name, "lat": start.lat, "lon": start.lon},
+        "begin": begin,
+        "finish": stops[-1].leave,
+        "each": each,
+        "minutes": minutes,
+        "late": max(0, stops[-1].leave - begin - minutes) if minutes else 0,
+        "driving": driving,
+        "less_driving": max(0, tour.driving(listed, start) - tour.driving(visited, start)),
+        "basis": basis,
+        "left_out": left_out,
+        "notes": [
+            "Drive times are for weekday traffic, so a weekend can be quicker. Times are rounded up to five minutes.",
+            "Nothing is booked. Agree each time with whoever lists the home.",
+            "The checks come from the listing and what you said matters. They don't replace an inspection.",
+        ],
+    }
+
+
+def _against(home: Home, best: Home, monthly: dict[str, int]) -> str:
+    """How a home differs from the favorite, to keep in mind while standing in it."""
+    gap, room = monthly[home.id] - monthly[best.id], home.sqft - best.sqft
+    parts = [f"${abs(gap):,} {'more' if gap > 0 else 'less'} a month" if gap else "The same monthly cost"]
+    if abs(room) >= 100:
+        parts.append(f"{abs(room):,} sqft {'more' if room > 0 else 'less'} space")
+    return f"{' and '.join(parts)} than {best.address}."
+
+
+def tour_answer(block: dict) -> str:
+    stops = block["stops"]
+    first = stops[0]
+    if len(stops) == 1:
+        lines = [f"At {first['home']['address']}, start with these. {' '.join(c['text'] for c in first['checks'][:3])}"]
+    else:
+        names = [f"{s['home']['address']} at {tour.clock(s['arrive'])}" for s in stops]
+        leave = f"Leave {block['start']['name']} at {tour.clock(block['begin'])}. " if block["start"] else ""
+        lines = [
+            f"{leave}Visit {', '.join(names[:-1])} and {names[-1]}.",
+            f"You'd finish at {tour.clock(block['finish'])}, with {tour.length(block['driving'])} of driving.",
+        ]
+        if block["basis"] != "the homes you named":
+            lines.append(f"These come from {block['basis']}.")
+    for out in block["left_out"][:2]:
+        lines.append(f"I left out {out['home']['address']}: {out['why']}.")
+    if (more := len(block["left_out"]) - 2) > 0:
+        lines.append(f"The card shows {more} more that I left out.")
+    if block["late"]:
+        lines.append(f"Even one home runs {tour.length(block['late'])} over the time you have.")
+    if len(stops) > 1:
+        lines.append(
+            "The card lists what to check at each one. Nothing is booked, so agree the times with whoever lists each home."
+        )
+    return " ".join(lines)
+
+
+def _tour_text(block: dict) -> str:
+    lines = [tour_answer(block)]
+    for i, stop in enumerate(block["stops"], 1):
+        drive = f"{stop['drive']['minutes']} min drive, " if stop["drive"] else ""
+        lines.append(f"{i}. {stop['home']['address']}: {drive}{tour.clock(stop['arrive'])} to {tour.clock(stop['leave'])}."
+                     f" Check: {' '.join(c['text'] for c in stop['checks'][:3])}")  # fmt: skip
+    return "\n".join(lines)
+
+
 class Decline(Args):
     topic: Literal[tuple(guard.REPLIES)] = Field(description="why it can't be answered")
 
@@ -1209,6 +1394,8 @@ def decline(desk: Desk, args: Decline) -> Result:
         raise ToolError(
             "This can be answered: call offer_limit for the home they mean. It gives their own limit, not market value."
         )
+    if args.topic == "agent" and guard.asks_tour(desk.message):
+        raise ToolError("Nothing has to be booked: call plan_tour. It orders the visits and lists what to check.")
     return Result(guard.REPLIES[args.topic], final=True)
 
 
@@ -1239,6 +1426,7 @@ TOOLS = {
     "remove_place": Tool(remove_place, RemovePlace, "Forget a saved place.", "Removing the place"),
     "set_priorities": Tool(set_priorities, SetPriorities, "Remember nice-to-haves, a monthly limit, the down payment or what an hour is worth.", "Updating your priorities"),
     "save_home": Tool(save_home, SaveHome, "Save a home to the user's list, or take it off.", "Updating saved homes"),
+    "plan_tour": Tool(plan_tour, PlanTour, "Plan a day of visiting homes: which saved homes to see, in what order, at what times, and what to check or ask at each. Also for what to look for at one home. It books nothing.", "Planning the visits"),
     "list_saved": Tool(list_saved, NoArgs, "The homes the user saved.", "Opening saved homes"),
     "decline": Tool(decline, Decline, "Use instead of answering when a message is about legal, tax or investment advice, a home's market value, school ratings, safety, who lives in an area, contacting an agent, selling a home, places outside the Austin area, or anything that isn't about finding a home.", "Thinking"),
 }  # fmt: skip

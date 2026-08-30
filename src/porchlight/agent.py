@@ -32,6 +32,7 @@ How you work
 - Then do what they asked in the same turn. For "best", "which one", "worth it" or "what if", call rank_homes.
 - The user sees each tool's result as a card. So answer in one to three short sentences: the main finding, and the trade-off that matters. Don't list what the card shows.
 - For how much to offer, the most they should pay, what a home is worth to them, a seller credit or a lower rate, call offer_limit. Give its limit as a ceiling for this user. Never say what to offer or whether a price is fair.
+- To plan visits, or for what to check at a home, call plan_tour. It books nothing, so never say a visit is booked.
 - Refer to homes by address, not by id.
 - Pass only what the user said. Never fill in an income, savings or debts they didn't give: ask.
 - Ask a question only when a tool can't run without the answer.
@@ -140,7 +141,7 @@ class Agent:
                 continue
 
             names = {t["name"] for t in turn.tools}
-            if not names:
+            if not names and not guard.asks_tour(message):
                 topic = guard.refusal_topic(reply.text)
                 if topic is None and guard.strayed(message, reply.text, bool(history)):
                     topic = "off_topic"
@@ -284,6 +285,8 @@ def fallback(turn: Turn) -> str:
             )
         case "offer":
             return tools.offer_answer(block)
+        case "tour":
+            return tools.tour_answer(block)
         case "cost" | "home":
             title = block["title"] if block["type"] == "cost" else block["home"]["address"]
             return f"{title} costs about ${block['cost']['total']:,} a month in all."
@@ -365,6 +368,7 @@ def follow_ups(desk: Desk, turn: Turn) -> list[str]:
         "nearby": ["Which parks are nearby?", "What would it cost me each month?", "Show me similar homes"],
         "area": ["Show me homes there", "What are mortgage rates now?", "Compare Mueller and Crestview"],
         "profile": ["Which homes are best for me?", "Show me homes under $500,000", "What can I afford?"],
-        "saved": ["Show my saved homes", "Compare my saved homes", "Show me similar homes"],
+        "tour": ["What if I only have 2 hours?", "Start from the Texas Capitol at 9 am", "Which of these is best for me?"],
+        "saved": ["Show my saved homes", "Plan a tour of my saved homes", "Show me similar homes"],
     }.get(kind, ["Show me 3-bed homes under $500,000", "What can I afford?", "Find me a 2-bed rental near the Capitol"])  # fmt: skip
     return ideas[:3]

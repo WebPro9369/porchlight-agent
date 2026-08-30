@@ -8,7 +8,7 @@ import json
 from collections.abc import Generator, Iterator
 from dataclasses import dataclass, field
 
-from . import guard, learn, tools, tour
+from . import guard, learn, shortlist, tools, tour
 from .model import Call, Model, Reply
 from .planner import FIRST, Plan, is_compound, make_plan, spot
 from .tools import Desk, Result
@@ -108,7 +108,10 @@ class Agent:
         evidence = [m["content"] for m in history] + [asked]
         # After a search, "make it 550k" changes the search. A small model that sees offer_limit takes it for an offer.
         about_offer = guard.names_an_offer(message) or any(tools.OFFER_CLOSE in m["content"] for m in history[-1:])
-        specs, used = tools.specs(() if about_offer or not desk.filters else ("offer_limit",)), set()
+        hidden = () if about_offer or not desk.filters else ("offer_limit",)
+        if desk.shared is None and not guard.asks_shared(message):
+            hidden += ("shared_list",)
+        specs, used = tools.specs(hidden), set()
         rejected = reminded = held = looked = False
 
         for round_number in range(MAX_ROUNDS + len(plan.steps) + 3):
@@ -144,7 +147,8 @@ class Agent:
             # Asked to change a tour, a small model may repeat the old one and say it changed.
             touring = any(tools.TOUR_CLOSE in m["content"] for m in history[-1:])
             change = tour.read_change(message) if touring and not names else {}
-            if not names and not change and not guard.asks_tour(message):
+            known = change or guard.asks_tour(message) or guard.asks_shared(message, desk.partner_on_list)
+            if not names and not known:
                 topic = guard.refusal_topic(reply.text)
                 if topic is None and guard.strayed(message, reply.text, bool(history)):
                     topic = "off_topic"
@@ -206,7 +210,7 @@ class Agent:
         return reply
 
     def _plan(self, turn: Turn, message: str, situation: str) -> Plan | None:
-        about = {name: tool.about for name, tool in tools.TOOLS.items() if name != "decline"}
+        about = {name: tool.about for name, tool in tools.TOOLS.items() if name not in ("decline", "shared_list")}
         with turn.trace.span("model", self.model.name) as span:
             plan, reply = make_plan(self.model, message, situation, about)
             span |= {
@@ -252,7 +256,7 @@ class Agent:
 
 
 def _skipped(desk: Desk, turn: Turn) -> tuple[str, dict] | None:
-    return guard.skipped_lookup(desk.message, turn.tools, desk.catalog, desk.page_home)
+    return guard.skipped_lookup(desk.message, turn.tools, desk.catalog, desk.page_home, desk.partner_on_list)
 
 
 def _still_open(plan: Plan) -> str:
@@ -296,6 +300,8 @@ def fallback(turn: Turn) -> str:
             return tools.offer_answer(block)
         case "tour":
             return tools.tour_answer(block)
+        case "shortlist":
+            return shortlist.answer(block)
         case "cost" | "home":
             title = block["title"] if block["type"] == "cost" else block["home"]["address"]
             return f"{title} costs about ${block['cost']['total']:,} a month in all."
@@ -348,6 +354,10 @@ def describe(desk: Desk, page: str) -> str:
         )
     if desk.saved:
         lines.append(f"Saved homes: {', '.join(desk.saved)}.")
+    if desk.shared:
+        lines.append(
+            f"Shares a list of {len(desk.shared.homes)} homes with {desk.partner_on_list or 'nobody yet'}, where both vote."
+        )
     return "\n".join(lines)
 
 
@@ -378,6 +388,7 @@ def follow_ups(desk: Desk, turn: Turn) -> list[str]:
         "area": ["Show me homes there", "What are mortgage rates now?", "Compare Mueller and Crestview"],
         "profile": ["Which homes are best for me?", "Show me homes under $500,000", "What can I afford?"],
         "tour": ["What if I only have 2 hours?", "Start from the Texas Capitol at 9 am", "Which of these is best for me?"],
+        "shortlist": ["Plan a tour of the homes we both want", "Which of these is best for me?", "Compare the first two"],
         "saved": ["Show my saved homes", "Plan a tour of my saved homes", "Show me similar homes"],
     }.get(kind, ["Show me 3-bed homes under $500,000", "What can I afford?", "Find me a 2-bed rental near the Capitol"])  # fmt: skip
     return ideas[:3]

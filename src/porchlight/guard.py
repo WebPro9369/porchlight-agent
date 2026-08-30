@@ -99,6 +99,9 @@ _CLAIMS = [
     (re.compile(r"\b(?:I(?:'ve| have)?|has been|is now|are now)\s+(?:now )?(?:saved|bookmarked)\b", re.I), {"save_home"}),
     (re.compile(r"\bI(?:'ve| have)?\s+(?:now )?(?:added|noted|remembered|updated|removed)\b", re.I),
      {"save_home", "add_place", "remove_place", "set_priorities", "prefer_home"}),
+    # No tool can do these: only the two people can.
+    (re.compile(r"\bI(?:'ve| have)?\s+(?:now |just )?(?:voted|shared|invited|commented|sent)\b|\b(?:your|the) (?:vote|comment|invite)\w* (?:has been|was|is now) \w+", re.I),
+     set()),
 ]  # fmt: skip
 
 
@@ -334,6 +337,43 @@ def asks_tour(message: str) -> bool:
     return bool(_ASKS_TOUR.search(message)) and not _BOOKING.search(message) and not _HABIT.search(message)
 
 
+_WHO = r"(?:my|our) (?:wife|husband|partner|girlfriend|boyfriend|spouse|fianc[eé]e?|other half)"
+_SHARED = r"\bshared (?:list|shortlist|homes?)\b"
+_TOGETHER = (
+    r"\b(?:do|did|where|what|which|homes?|houses?|ones?|places?)\b (?:\w+ ){0,3}?we (?:both|all|two) (?:like|want|vote|agree|pick)\w*"
+    r"|\b(?:both of us|neither of us)\b.{0,20}\b(?:like|want|vote|rule|agree)\w*"
+)
+_AGREE = r"\b(?:do|did|where|what|which)\b.{0,30}\bwe (?:still )?(?:dis)?agree\b"
+_CHANGE_LIST = re.compile(
+    r"^(?:\W*(?:please|can you|could you|now)\b)*\W*(?:cast |put |mark )?(?:my |a |an )?(?:vote|comment)\b(?!s)"
+    r"|\b(?:vote|voting) (?:yes|no|maybe)\b"
+    r"|\b(?:add|put|remove|take|delete)\b.{0,40}\bshared (?:list|shortlist)\b"
+    r"|\bshare\b.{0,40}\b(?:list|shortlist|homes?|saved)\b.{0,30}\bwith\b|\binvite (?:my|our)\b",
+    re.I,
+)
+
+
+def wants_to_change_list(message: str) -> bool:
+    """Whether someone asks for something on the shared list that only a person may do."""
+    return bool(_CHANGE_LIST.search(message))
+
+
+def names_shared_homes(message: str) -> bool:
+    return bool(re.search(f"{_SHARED}|{_TOGETHER}", message, re.I))
+
+
+def asks_shared(message: str, partner: str = "") -> bool:
+    """Whether someone asks how the votes on their shared list stand. "My wife would like a yard" is something else."""
+    message = message.replace("\u2019", "'")
+    who = rf"(?:{_WHO}|{re.escape(partner)})" if partner else _WHO
+    votes = rf"\b(?:did|does|has|is) {who} (?:\w+ )?(?:vot|think|thought|sa(?:y|id)|like|want|rule|comment|against)\w*|\b{who}(?:'s)? (?:vote|comment)"
+    return (
+        names_shared_homes(message)
+        or wants_to_change_list(message)
+        or bool(re.search(f"{_AGREE}|{votes}", message, re.I))
+    )
+
+
 _MARKET = re.compile(r"\b(?:market value|apprais\w*|comps?|comparable sales|worth on the market)\b", re.I)
 
 
@@ -365,7 +405,7 @@ _ASKS_SAVED = re.compile(r"\bwhat (?:have I|did I|homes have I) saved?\b|\b(?:sh
 
 
 def skipped_lookup(
-    message: str, ran: list[dict], catalog: Catalog, page_home: str | None = None
+    message: str, ran: list[dict], catalog: Catalog, page_home: str | None = None, partner: str = ""
 ) -> tuple[str, dict] | None:
     """The tool and arguments for a fact the model answered without looking up. Told to look, small models often guess again."""
     names = {tool["name"] for tool in ran}
@@ -374,6 +414,8 @@ def skipped_lookup(
     home = next(filter(None, map(catalog.find, re.findall(r"\bPL-\d+\b", message, re.I))), None)
     if asks_tour(message) and "plan_tour" not in names:
         return "plan_tour", {"homes": [h.id for h in map(catalog.find, re.findall(r"\bPL-\d+\b", message, re.I)) if h]}
+    if asks_shared(message, partner) and not names & {"shared_list", "plan_tour", "rank_homes", "compare_homes"}:
+        return "shared_list", {"home": home.id} if home else {}
     if asks_offer(message) and "offer_limit" not in names and (home or page_home):
         return "offer_limit", {"home": home.id if home else page_home}
     if _ASKS_RENT_OR_BUY.search(message) and "rent_or_buy" not in names and home and home.deal == "sale":

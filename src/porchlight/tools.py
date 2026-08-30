@@ -12,10 +12,11 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
 
-from . import decide, guard, horizon, money, offer, robust, together, tour
+from . import decide, guard, horizon, money, offer, robust, shortlist, together, tour
 from .catalog import FEATURES, KINDS, SORTS, Catalog, Filters, Home, load_json
 from .geo import MAP_SOURCE, NEARBY_KINDS, Maps, Spot, crow_miles, estimate
 from .learn import HOUR, SPACE, Choice, Learned, describe, learn
+from .shortlist import SharedList
 from .store import MAX_PLACES, Partner, PlaceEntry, Profile
 
 SHOWN = 6  # homes in one block
@@ -54,6 +55,11 @@ class Desk:
     said: str | None = None  # the user's own words in this chat; None skips the checks that need them
     message: str = ""  # the message being answered
     choices: list[Choice] = field(default_factory=list)
+    shared: SharedList | None = None  # the list they vote on with someone else
+
+    @property
+    def partner_on_list(self) -> str:
+        return self.shared.partner.name if self.shared and self.shared.partner else ""
 
     @property
     def learned(self) -> Learned:
@@ -1200,6 +1206,51 @@ def list_saved(desk: Desk, args: NoArgs) -> Result:
     return Result("Saved homes:\n" + "\n".join(h.line() for h in homes), _homes_block("Saved homes", homes))
 
 
+class SharedListArgs(Args):
+    home: str | None = Field(None, description="id or address, only when they ask about the votes on one home")
+
+
+NO_LIST = (
+    "You aren't sharing a list with anyone yet. Start one on the shared list page, then send the link to the person"
+    " you're looking with. You can both vote and comment on each home."
+)
+
+
+def shared_list(desk: Desk, args: SharedListArgs) -> Result:
+    if desk.shared is None:
+        return Result(NO_LIST, say=NO_LIST)
+    block = build_shortlist(desk)
+    desk.shown = [r["home"]["id"] for r in block["homes"] if r["state"] != "out"][:SHOWN] or desk.shown
+    text = shortlist.answer(block)
+    if args.home and block["partner"]:
+        try:
+            home = desk.home(args.home)
+        except ToolError:
+            home = None
+        # Small models pick a home even when the question is about the whole list.
+        named = home and (home.id.lower() in desk.message.lower() or home.address.lower() in desk.message.lower())
+        if home and (
+            named or desk.said is None or re.search(r"\b(?:this|it|that|first|second|third)\b", desk.message, re.I)
+        ):
+            row = next((r for r in block["homes"] if r["home"]["id"] == home.id), None)
+            text = shortlist.about_home(block, row) if row else f"{home.address} isn't on your shared list."
+    if guard.wants_to_change_list(desk.message):
+        text = f"I can't vote, comment or change the shared list for you. You can do that on its page. {text}"
+    elif re.search(r"\bcomment", desk.message, re.I):
+        text = f"Comments stay between the two of you, so I can't read them. They're on the shared list. {text}"
+    return Result(text, block, say=text)
+
+
+def build_shortlist(desk: Desk) -> dict:
+    """The shared list as this visitor sees it. Comments are counted here, not quoted: this block is stored with the chat."""
+    homes = [h for h in (desk.catalog.find(i) for i, _ in desk.shared.homes) if h]
+    quick = Maps(live=False) if desk.maps.live else desk.maps
+    want, assumed = desk.priorities(), desk.assumptions()
+    return shortlist.build(
+        desk.shared, desk.catalog, {h.id: decide.score(h, want, assumed, quick).monthly for h in homes}
+    )
+
+
 class PlanTour(Args):
     homes: Words = Field(
         default_factory=list,
@@ -1222,6 +1273,16 @@ _POINTS = re.compile(
 def _to_visit(desk: Desk, refs: list[str]) -> tuple[list[Home], str]:
     """The homes to choose from, and where that list came from."""
     said = (desk.said or "").lower()
+    if desk.shared and guard.names_shared_homes(desk.message):
+        for states, basis in (
+            (("both",), "the homes you both want"),
+            (("maybe",), "the homes neither of you ruled out"),
+        ):
+            if homes := [h for h in map(desk.catalog.find, desk.shared.in_state(*states)) if h]:
+                return homes, basis
+        raise ToolError(
+            "No home on the shared list has a vote from both people without a no. Say that, and suggest voting first."
+        )
     if not re.search(r"\bsaved\b", desk.message, re.I):
         pointed = desk.said is None or bool(_POINTS.search(desk.message)) or not guard.asks_tour(desk.message)
         picked = [
@@ -1433,6 +1494,7 @@ TOOLS = {
     "save_home": Tool(save_home, SaveHome, "Save a home to the user's list, or take it off.", "Updating saved homes"),
     "plan_tour": Tool(plan_tour, PlanTour, "Plan a day of visiting homes: which saved homes to see, in what order, at what times, and what to check or ask at each. Also for what to look for at one home. It books nothing.", "Planning the visits"),
     "list_saved": Tool(list_saved, NoArgs, "The homes the user saved.", "Opening saved homes"),
+    "shared_list": Tool(shared_list, SharedListArgs, "The list this user votes on with someone else: which homes both want, where they disagree, and who still has to vote. It can't vote, comment or invite.", "Comparing your votes"),
     "decline": Tool(decline, Decline, "Use instead of answering when a message is about legal, tax or investment advice, a home's market value, school ratings, safety, who lives in an area, contacting an agent, selling a home, places outside the Austin area, or anything that isn't about finding a home.", "Thinking"),
 }  # fmt: skip
 

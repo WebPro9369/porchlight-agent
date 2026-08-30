@@ -44,6 +44,7 @@ _SPOTS: list[tuple[str, str, str]] = [
     (r"\b(?:rent(?:ing)? or buy(?:ing)?|buy(?:ing)? or rent(?:ing)?|(?:beats?|compared (?:with|to)) renting)\b", "Compare renting with buying", "rent_or_buy"),
     (r"\bworth to (?:me|us)\b|\bmost (?:I|we) should (?:pay|offer|bid)\b|\b(?:how much|what) should (?:I|we) (?:offer|bid)\b|\bseller credit\b", "Work out your limit", "offer_limit"),
     (r"\b(?:plan|organi[sz]e|map out)\b.{0,30}\b(?:tour|visits?|viewings?|showings?)\b|\bwhat (?:should|do) (?:I|we) (?:check|look for|ask)\b", "Plan the visits", "plan_tour"),
+    (r"\bwhere (?:do|did) we (?:dis)?agree|\b(?:show|check|open|what's on)\b.{0,15}\bshared (?:list|shortlist)\b", "Compare your votes", "shared_list"),
     (r"\bmonthly (?:cost|payment)|\bcost (?:me |us )?(?:a|per|each|every) month", "Work out the monthly cost", "monthly_cost"),
     (r"\bafford\b", "Work out what you can afford", "affordability"),
     (r"\b(?:mortgage|interest) rates?\b|\brates (?:today|now|are)\b|\b(?:today's|current) rates?\b|\bwhat (?:are|is) (?:the )?rates?\b", "Check mortgage rates", "mortgage_rates"),

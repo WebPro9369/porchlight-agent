@@ -44,6 +44,22 @@ Money from the seller can lower the price, pay for a lower rate, or pay closing 
 A small model retold these figures wrongly in testing, so when a message asks only about an offer, the answer is written from the
 result and the model isn't asked to put it in words.
 
+## A day of visits (`tour`)
+
+- **Which homes:** the ones you name, or else your saved homes, or the homes shown last. Homes over your monthly limit are left out
+  unless you named them. When there isn't time for all, the lowest-ranked go first. Six stops is the most. Every home left out is
+  listed with the reason.
+- **What order:** every possible order is tried, and the one with the least driving wins. It starts where you say, or at the first home.
+- **Times** use the same drive estimates as everything else, for weekday traffic, and are rounded up to five minutes. It doesn't know
+  when a home can be shown, and it books nothing.
+- **What to check** comes from rules, not the model, so it can't invent a defect. The rules read the listing (age, HOA, solar panels,
+  a price cut, time on the market) and the buyer (wishes the listing doesn't mention, a long regular drive to try out). US homes
+  built before 1978 need a [lead-paint disclosure](https://www.epa.gov/lead/lead-based-paint-disclosure-rule-section-1018-title-x).
+  At most five checks are shown for each home. They don't replace an inspection.
+
+As with offers, an answer about the tour alone is written from the result. A small model asked to change a tour sometimes repeats the
+old one, so a message that changes the start, time or length always runs the planner again.
+
 ## Several requests at once (`planner`)
 
 "I work at the Capitol. Which 3-bed is best? And what are rates today?" is three jobs. Common jobs are spotted by rules. If a

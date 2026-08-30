@@ -45,6 +45,7 @@ A block is plain data with a `type`. Clients decide how it looks and should igno
 | `together` | Homes for two people, with what each gives up, and the fairest |
 | `horizon` | Renting against buying, year by year, for three rates of price growth |
 | `offer` | The most a home for sale is worth to someone, its range, the best other option, and what money from the seller would do |
+| `tour` | Homes to visit in order, with times, drives and checks for each, and the homes left out with reasons. Times are minutes after midnight |
 | `learning` | What someone's choices show, with ranges |
 | `comparison` | Two to four homes, with the best marked |
 | `cost`, `affordability`, `rates` | Money figures, with the assumptions behind them |
@@ -64,7 +65,8 @@ answer and returns what is known so far, as does `GET /v1/learning`. `DELETE /v1
 
 `POST /v1/rank` reranks homes with other settings and saves nothing, which is what sliders need. `POST /v1/offer` does
 the same for `{"home", "against", "price", "credit", "rate"}`, where only `home` is required. Pass the other option's id in `against` to
-keep comparing with the same home. `GET /v1/homes`,
+keep comparing with the same home. `POST /v1/tour` plans visits for
+`{"homes", "start", "begin", "each", "minutes"}`, where only `homes` is required. `GET /v1/homes`,
 `/v1/homes/{id}`, `/v1/saved`, `/v1/profile` and `/v1/options` don't use the model either.
 
 ## What to tell visitors

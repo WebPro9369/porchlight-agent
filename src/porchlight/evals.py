@@ -28,6 +28,7 @@ from .catalog import Catalog, Filters
 from .config import Settings
 from .geo import Maps
 from .model import Model, ModelUnavailable, connect
+from .shortlist import Member, SharedList
 from .store import Profile
 from .tools import Desk
 
@@ -83,6 +84,11 @@ def run_case(agent: Agent, case: dict) -> dict:
         )
     desk = Desk(catalog, Maps(), Profile(**case.get("profile", {})), list(case.get("saved", [])))
     desk.page_home = case.get("page_home")
+    if shared := case.get("shared"):  # {"partner": "Sam", "votes": {"PL-101": ["yes", "no"]}}
+        desk.shared = SharedList(
+            1, [Member(1, "Alex"), Member(2, shared["partner"])], [(h, 1) for h in shared["votes"]]
+        )
+        desk.shared.votes = {(h, who): v for h, pair in shared["votes"].items() for who, v in enumerate(pair, 1) if v}
     page = f"The user has this listing open: {desk.catalog.find(desk.page_home).line()}." if desk.page_home else ""
     history, turns, problems = [], [], []
     for number, step in enumerate(case["turns"], 1):

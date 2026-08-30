@@ -5,10 +5,10 @@ description = "A home-shopping chat agent that ranks homes by what they really c
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
-dependencies = ["fastapi>=0.115", "numpy>=1.26", "uvicorn>=0.30", "httpx>=0.27", "pydantic>=2.7"]
+dependencies = ["fastapi>=0.115", "numpy>=1.26", "uvicorn>=0.30", "httpx>=0.27", "pydantic>=2.7", "fpdf2>=2.8", "tzdata"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["pytest>=8", "pypdf>=5", "ruff>=0.6"]
 
 [project.scripts]
 porchlight = "porchlight.cli:main"
@@ -21,7 +21,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-porchlight = ["data/*.json"]
+porchlight = ["data/*.json", "data/fonts/*"]
 
 [tool.ruff]
 line-length = 120

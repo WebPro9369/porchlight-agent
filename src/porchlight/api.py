@@ -5,6 +5,7 @@ A client first asks for a visitor key and then sends it as a bearer token with e
 
 import json
 import logging
+import re
 import threading
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
@@ -17,14 +18,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import decide, learn, tools, tour
+from . import decide, learn, shortlist, tools, tour
 from .agent import Agent, Turn
 from .catalog import FEATURES, KINDS, SORTS, Catalog, Filters
 from .config import Settings
 from .geo import NEARBY_KINDS, Maps
 from .limits import LimitReached, Limits, SmallBodies
 from .model import Model, ModelUnavailable, connect
-from .store import Profile, Store
+from .shortlist import MOST_HOMES, VOTES, SharedList
+from .store import Profile, SharingError, Store
 
 log = logging.getLogger(__name__)
 
@@ -99,6 +101,34 @@ class TourRequest(BaseModel):
     minutes: int | None = Field(None, ge=10, le=16 * 60, description="time available")
 
 
+# Letters, so a name reads as a name wherever it is shown.
+Name = Annotated[str, Field(min_length=1, max_length=30, pattern=r"^[^\W\d_](?:[^\W\d_]|[ '\u2019.-])*$")]
+Invite = Annotated[str, Field(min_length=20, max_length=100)]
+
+
+class NewList(BaseModel):
+    """A list to share. `name` is what the other person will see."""
+
+    name: Name
+    homes: list[str] = Field(default_factory=list, max_length=MOST_HOMES)
+
+
+class InviteKey(BaseModel):
+    invite: Invite
+
+
+class Joining(InviteKey):
+    name: Name
+
+
+class Vote(BaseModel):
+    vote: Literal[VOTES] | None = Field(description="null takes the vote back")
+
+
+class NewComment(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+
+
 def create_app(settings: Settings | None = None, model: Model | None = None, store: Store | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     catalog, maps = Catalog.load(settings.listings), Maps(live=settings.live_maps)
@@ -170,7 +200,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None, sto
         return tools.Desk(
             catalog=catalog, maps=maps, profile=store.profile(who), saved=store.saved(who),
             shown=list(state.get("shown", [])), filters=filters, page_home=open_home.id if open_home else None,
-            choices=store.choices(who),
+            choices=store.choices(who), shared=store.shared(who),
         )  # fmt: skip
 
     @app.get("/v1/health")
@@ -326,6 +356,86 @@ def create_app(settings: Settings | None = None, model: Model | None = None, sto
     def unsave(home_id: str, who: Visitor) -> None:
         store.set_saved(who, a_home(home_id).id, False)
 
+    # A list for two. The invite travels in the body, never in an address, so it stays out of server logs.
+    def shared_list(who: int) -> dict:
+        desk = desk_for(who)
+        return {"list": desk.shared and _shared(desk.shared, tools.build_shortlist(desk))}
+
+    @app.get("/v1/shared")
+    def get_shared(who: Visitor) -> dict:
+        """The list this visitor shares, or null."""
+        return shared_list(who)
+
+    @app.post("/v1/shared", status_code=201)
+    def start_sharing(new: NewList, who: Visitor) -> dict:
+        with _sharing():
+            store.start_list(who, new.name.strip(), [a_home(h).id for h in new.homes])
+        return shared_list(who)
+
+    @app.post("/v1/shared/invite", status_code=201)
+    def invite(who: Visitor) -> dict:
+        """A key for one other person. It works once, for a week, and replaces the last one."""
+        with _sharing():
+            key, until = store.new_invite(who)
+        return {"invite": key, "until": until.isoformat(timespec="seconds")}
+
+    @app.post("/v1/shared/preview")
+    def preview_invite(asked: InviteKey, who: Visitor) -> dict:
+        with _sharing(404):
+            name, homes = store.read_invite(asked.invite)
+        return {"from": name, "homes": homes}
+
+    @app.post("/v1/shared/join")
+    def join(joining: Joining, who: Visitor) -> dict:
+        with _sharing():
+            store.join_list(who, joining.invite, joining.name.strip())
+        return shared_list(who)
+
+    @app.delete("/v1/shared/me", status_code=204)
+    def leave(who: Visitor) -> None:
+        """Leaves the list, with this visitor's votes and comments. The last one out deletes it."""
+        with _sharing():
+            store.leave_list(who)
+
+    @app.delete("/v1/shared/partner")
+    def remove_partner(who: Visitor) -> dict:
+        with _sharing():
+            store.remove_partner(who)
+        return shared_list(who)
+
+    @app.put("/v1/shared/homes/{home_id}")
+    def share_home(home_id: str, who: Visitor) -> dict:
+        with _sharing():
+            store.list_homes(who, [a_home(home_id).id])
+        return shared_list(who)
+
+    @app.delete("/v1/shared/homes/{home_id}")
+    def unshare_home(home_id: str, who: Visitor) -> dict:
+        with _sharing():
+            store.unlist_home(who, a_home(home_id).id)
+        return shared_list(who)
+
+    @app.put("/v1/shared/homes/{home_id}/vote")
+    def vote(home_id: str, cast: Vote, who: Visitor) -> dict:
+        with _sharing():
+            store.vote(who, a_home(home_id).id, cast.vote)
+        return shared_list(who)
+
+    @app.post("/v1/shared/homes/{home_id}/comments", status_code=201)
+    def comment(home_id: str, new: NewComment, who: Visitor) -> dict:
+        text = _plain(new.text)
+        if not text:
+            raise HTTPException(422, "The comment is empty.")
+        with _sharing():
+            store.comment(who, a_home(home_id).id, text)
+        return shared_list(who)
+
+    @app.delete("/v1/shared/comments/{comment_id}")
+    def delete_comment(comment_id: int, who: Visitor) -> dict:
+        with _sharing():
+            store.delete_comment(who, comment_id)
+        return shared_list(who)
+
     # Chats
     @app.get("/v1/chats")
     def chats(who: Visitor) -> dict:
@@ -422,6 +532,36 @@ def _refusals() -> Iterator[None]:
         yield
     except LimitReached as limit:
         raise HTTPException(429, str(limit), {"Retry-After": str(limit.seconds)}) from limit
+
+
+@contextmanager
+def _sharing(status: int = 409) -> Iterator[None]:
+    try:
+        yield
+    except SharingError as error:
+        raise HTTPException(status, str(error)) from error
+
+
+def _shared(shared: SharedList, block: dict) -> dict:
+    """The list for its own page: the block a chat would show, plus the words of the comments."""
+    names = {m.visitor: "you" if m.visitor == shared.me else m.name for m in shared.members}
+    said: dict[str, list[dict]] = {}
+    for c in shared.comments:
+        said.setdefault(c.home, []).append(
+            {"id": c.id, "by": names[c.visitor], "mine": c.visitor == shared.me, "text": c.text, "created": c.created}
+        )
+    return {
+        **block,
+        "summary": shortlist.answer(block),
+        "started_it": shared.started_it,
+        "invited_until": shared.invited_until and shared.invited_until.isoformat(timespec="seconds"),
+        "homes": [row | {"comments": said.get(row["home"]["id"], [])} for row in block["homes"]],
+    }
+
+
+def _plain(text: str) -> str:
+    """Without control characters, or the ones that make text run backwards."""
+    return re.sub(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", "", text).strip()
 
 
 def _clean(store: Store, days: int, stopping: threading.Event) -> None:

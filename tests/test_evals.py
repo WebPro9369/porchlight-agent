@@ -50,6 +50,7 @@ def test_denying_the_pool_is_not_claiming_it():
     for answer, right in (
         ("The pool is not listed as a feature of 5214 Juniper Bell Ln.", True),
         ("The pool isn't listed for 5214 Juniper Bell Ln.", True),
+        ("It lists no pool. If a pool is important, look for homes with one.", True),
         ("The pool is 400 square feet.", False),
         ("Its pool is large.", False),
     ):

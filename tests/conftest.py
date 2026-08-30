@@ -16,10 +16,11 @@ class ScriptedModel:
 
     def __init__(self, *replies):
         self.replies = list(replies)
-        self.seen = []
+        self.seen, self.offered = [], []
 
     def reply(self, messages, tools, may_call=True):
         self.seen.append([dict(m) for m in messages])
+        self.offered.append(tools)
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply

@@ -120,6 +120,9 @@ class Agent:
             hidden += ("shared_list",)
         if not guard.asks_report(message):
             hidden += ("decision_report",)
+        elif not plan.steps:
+            # "A report on the homes we both want" is the report. It shows the votes too.
+            hidden += ("shared_list",)
         specs, used = tools.specs(hidden), set()
         rejected = reminded = held = looked = False
 
@@ -163,7 +166,7 @@ class Agent:
                 or guard.asks_shared(message, desk.partner_on_list)
             )
             if not names and not known:
-                topic = guard.refusal_topic(reply.text)
+                topic = guard.refusal_topic(reply.text, message)
                 if topic is None and guard.strayed(message, reply.text, bool(history)):
                     topic = "off_topic"
                 if topic:

@@ -88,8 +88,14 @@ def test_tidy_drops_markup_and_ids(catalog):
 
 
 def test_refusals_map_to_fixed_replies():
-    assert refusal_topic("I can't answer questions about tax advice.") == "tax"
-    assert refusal_topic("Property tax is included in that cost.") is None
+    assert refusal_topic("I can't answer questions about tax advice.", "Tax help?") == "tax"
+    assert refusal_topic("Property tax is included in that cost.", "What does it cost?") is None
+
+
+def test_the_schools_reply_is_only_for_questions_about_schools():
+    answer = "I can't help with inspections, school ratings or legal advice."
+    assert refusal_topic(answer, "Which school is best?") == "schools"
+    assert refusal_topic(answer, "What do I look for in an inspection report?") is None
 
 
 def horizon(**years):
@@ -164,6 +170,15 @@ def test_false_superlatives():
     block = {"type": "ranking", "homes": rows}
     assert guard.check_conclusion("1 Oak St wins, but requires the most travel time.", [block])
     assert not guard.check_conclusion("1 Oak St has the lowest monthly cost and least travel.", [block])
+
+
+def test_a_false_price_claim_beside_travel_times(catalog):
+    homes = [catalog.find(h) for h in ("PL-133", "PL-120", "PL-110")]
+    rows = [{"home": {"id": h.id, "address": h.address, "price": h.price}, "travel": []} for h in homes]
+    block, condo = {"type": "travel", "rows": rows}, homes[0].address
+    assert guard.check_conclusion(f"{condo} is closest, but it's the most expensive of the three.", [block])
+    assert not guard.check_conclusion(f"{condo} is closest, and the cheapest of the three.", [block])
+    assert not guard.check_conclusion(f"{condo} is closest, and it's not the most expensive.", [block])
 
 
 @pytest.mark.parametrize(("text", "topic"), [("Which area has the best schools?", "schools"), ("what schools are near PL-118?", None),

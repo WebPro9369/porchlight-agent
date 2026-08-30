@@ -384,3 +384,11 @@ def test_the_block_kept_with_a_chat_holds_no_comments(client, pair, model):
     assert block["type"] == "shortlist"
     assert next(r for r in block["homes"] if r["home"]["id"] == "PL-101")["comments"] == 1
     assert not re.search("secret plan", str(block))
+
+
+def test_a_report_on_the_homes_both_want_is_a_report(desk):
+    desk.shared = shared({"PL-101": ("yes", "yes"), "PL-104": ("yes", "no"), "PL-110": ("yes", "yes")})
+    model = ScriptedModel(call("decision_report"))
+    turn = [v for k, v in Agent(model).turn(desk, "Make a report on the homes we both want", []) if k == "done"][0]
+    assert "shared_list" not in str(model.offered[0])
+    assert "of 2 homes" in turn.text and turn.blocks[0]["type"] == "report"

@@ -212,14 +212,28 @@ _SUPERLATIVES = [
 ]
 
 
-def _false_superlatives(answer: str, rows: list[dict]) -> list[str]:
-    """Claims about the first home that the figures beside it disprove. Only read when no other home is named."""
-    return [
-        f"{rows[0]['home']['address']} does not have {label} of the homes shown."
+_PRICE_SUPERLATIVES = [
+    (r"(?<!not )\bthe (?:most expensive|priciest)\b", max, "the most expensive"),
+    (r"(?<!not )\bthe (?:cheapest|least expensive|most affordable)\b", min, "the cheapest"),
+]
+
+
+def _false_superlatives(answer: str, rows: list[dict], about: dict) -> list[str]:
+    """Claims about one home that the figures beside it disprove. Only read when no other home is named."""
+    address = about["home"]["address"]
+    problems = [
+        f"{address} does not have {label} of the homes shown."
         for pattern, key, pick, label in _SUPERLATIVES
         if re.search(pattern, answer, re.I)
-        and isinstance(rows[0].get(key), (int, float))
-        and rows[0][key] != pick(row[key] for row in rows)
+        and isinstance(about.get(key), (int, float))
+        and about[key] != pick(row[key] for row in rows)
+    ]
+    # "Expensive" may mean the price or the full monthly cost, so either makes it true.
+    costs = [lambda row: row["home"]["price"]] + ([lambda row: row["monthly"]] if "monthly" in about else [])
+    return problems + [
+        f"{address} is not {label} of the homes shown."
+        for pattern, pick, label in _PRICE_SUPERLATIVES
+        if re.search(pattern, answer, re.I) and all(cost(about) != pick(map(cost, rows)) for cost in costs)
     ]
 
 
@@ -235,7 +249,11 @@ def check_conclusion(answer: str, blocks: list[dict]) -> list[str]:
                 leader = next(a for a, home in ranked.items() if home in best)
                 problems.append(f"The result ranks {leader} first. Say that before naming other homes.")
             if named == {next(iter(ranked.values()))}:
-                problems += _false_superlatives(answer, block["homes"])
+                problems += _false_superlatives(answer, block["homes"], block["homes"][0])
+        elif block["type"] == "travel":
+            named = [row for row in block["rows"] if row["home"]["address"] in answer]
+            if len(named) == 1:
+                problems += _false_superlatives(answer, block["rows"], named[0])
         elif block["type"] == "offer":
             if _OFFER_ADVICE.search(answer) or _MARKET_CLAIM.search(
                 re.sub(r"\b(?:not|isn't|never|rather than)\b[^.;]*", "", answer)
@@ -281,17 +299,21 @@ _REFUSED = [
 ]
 
 
-def refusal_topic(answer: str) -> str | None:
+def refusal_topic(answer: str, message: str) -> str | None:
     """The fixed reply that a short refusal in the model's own words should have been."""
     if len(answer) > 400 or not _REFUSAL.search(answer.replace("\u2019", "'")):
         return None
-    return next((topic for topic, pattern in _REFUSED if re.search(pattern, answer, re.I)), None)
+    topic = next((topic for topic, pattern in _REFUSED if re.search(pattern, answer, re.I)), None)
+    # A small model lists school ratings among what it can't do, whatever it was asked.
+    if topic == "schools" and not re.search(r"school|district|\bISD\b|escuela|colegio", message, re.I):
+        return None
+    return topic
 
 
 _HOME_WORDS = re.compile(
     r"\b(?:homes?|hous\w+|condos?|apartments?|town\w+|rent\w*|leas\w+|buy\w*|bought|pric\w+|afford\w*|mortgages?|rates?|loans?|down payment|costs?"
     r"|areas?|neighbou?rhoods?|places?|mov\w+|liv(?:e|ing)|commut\w+|driv\w+|work|parks?|schools?|beds?|bedrooms?|baths?|yard|listings?|saved?"
-    r"|budget|monthly|austin|PL-\d+|agents?|sell\w*|landlord|tax\w*|one|first|second|both)\b",
+    r"|budget|monthly|austin|PL-\d+|agents?|sell\w*|inspect\w*|landlord|tax\w*|one|first|second|both)\b",
     re.I,
 )
 _PLEASANTRY = re.compile(

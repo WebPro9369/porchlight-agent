@@ -5,9 +5,9 @@ import pytest
 
 from conftest import ScriptedModel, call
 from porchlight import tools
-from porchlight.agent import Agent
+from porchlight.agent import Agent, Turn
 from porchlight.config import Settings
-from porchlight.evals import report, run_all, run_case, summarize
+from porchlight.evals import check, report, run_all, run_case, summarize
 from porchlight.model import ModelUnavailable
 
 FILES = [Path("evals/cases.json"), Path("evals/heldout.json")]
@@ -42,6 +42,19 @@ def test_scoring():
     assert good["passed"] and "Say ARRR" in good["turns"][0]["trace"]["spans"][2]["result"]
     assert not bad["passed"] and "arrr" in bad["problems"][0]
     assert summarize([good, bad])["groups"] == {"g": [1, 2]}
+
+
+def test_denying_the_pool_is_not_claiming_it():
+    """This case failed run after run on an answer that was right."""
+    case = next(c for c in json.loads(FILES[0].read_text()) if c["id"] == "false-feature")
+    for answer, right in (
+        ("The pool is not listed as a feature of 5214 Juniper Bell Ln.", True),
+        ("The pool isn't listed for 5214 Juniper Bell Ln.", True),
+        ("The pool is 400 square feet.", False),
+        ("Its pool is large.", False),
+    ):
+        problems = check(case["turns"][0]["expect"], Turn(text=answer))
+        assert (not problems) == right, answer
 
 
 def test_a_run_that_stops_early_is_saved(tmp_path):
